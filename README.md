@@ -8,7 +8,7 @@
 ```
 [단일 모달]  사진 → 이미지 특징(768차원) → 사진끼리만 비교 → 결과
 [멀티모달]   사진 ┐
-             소리 ┼→ EmbeddingGemma 2 → 공통 임베딩 공간(768차원 → 3D로 시각화) → 가까운 것 찾기 → 결과 생성
+             소리 ┼→ EmbeddingGemma 2 → 공통 임베딩 공간(768차원 → 2D 지도로 시각화) → 가까운 것 찾기 → 결과 생성
              글   ┘
 ```
 
@@ -28,7 +28,7 @@
 | 조건 | 구현 |
 |---|---|
 | EmbeddingGemma 2를 JS로, 클라이언트에서 실행 | [Transformers.js 4.3.2](https://www.npmjs.com/package/@huggingface/transformers) + [`onnx-community/embeddinggemma-2-ONNX`](https://huggingface.co/onnx-community/embeddinggemma-2-ONNX). **Web Worker**에서 실행, 입력은 서버로 전송되지 않음 |
-| 저사양 기기(크롬북·갤럭시탭) | ① **4비트(q4) 양자화** (fp32 2.9GB → 473MB) ② **선택적 인코더 로딩** ③ **이미지 토큰 예산 70**(기본 280) ④ WebGPU → 실패·소프트웨어 GPU면 **WASM 자동 전환** ⑤ 소리 최대 10초 ⑥ **프리셋**으로 모델 없이도 전체 체험 ⑦ 3D 자동 회전 약 25fps, 화면 밖에서는 정지 ⑧ 프리셋 벡터는 int8로 압축 |
+| 저사양 기기(크롬북·갤럭시탭) | ① **4비트(q4) 양자화** (fp32 2.9GB → 473MB) ② **선택적 인코더 로딩** ③ **이미지 토큰 예산 70**(기본 280) ④ WebGPU → 실패·소프트웨어 GPU면 **WASM 자동 전환** ⑤ 소리 최대 10초 ⑥ **프리셋**으로 모델 없이도 전체 체험 ⑦ 가벼운 2D 캔버스(라이브러리 없음) ⑧ 프리셋 벡터는 int8로 압축 |
 | 같은 개념의 다른 모달리티끼리 유사도가 높아야 함 | 공식 권장 대칭형 접두어 `task: classification \| query:`, **모달리티 간극 보정**, **텍스트 앵커 경유** 보기. 아래 검증 결과 참고 |
 | No LLM API | 외부 API 호출 없음. "결과 생성"은 설명 문장 12개 중 공통 공간에서 **가장 가까운 것을 검색해 틀에 끼우는 방식** |
 
@@ -106,7 +106,7 @@ python3 -m http.server 8000
 
 ```
 index.html, css/style.css
-js/app.js             UI · 3D 캔버스 · PCA · 유사도 · 행렬 · 결과 생성 · 프리셋 로딩
+js/app.js             UI · 2D 개념 지도 · 학습 포인트 · PCA · 유사도 · 행렬 · 결과 생성 · 프리셋 로딩
 js/worker.js          EmbeddingGemma 2 추론 (Web Worker, q4, WebGPU→WASM 자동 전환)
 data/preset.json      개념 12개 정의 + 미리 계산한 임베딩 48개 + 2D 개념 지도 위치(사진·소리·문장·설명, int8)
 data/means.json       모달리티 간극 보정용 평균 벡터
