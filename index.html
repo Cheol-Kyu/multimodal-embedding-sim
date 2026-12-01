@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>공통 임베딩 공간 시뮬레이터</title>
+  <meta name="description" content="단일 모달 AI와 멀티모달 AI를 비교하고, 이미지·소리·텍스트가 하나의 공통 임베딩 공간에서 어떻게 만나는지 브라우저 안에서 직접 실험하는 학습용 시뮬레이션" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <header class="hero">
+    <h1>단일 모달 AI와 멀티모달 AI의 비교</h1>
+    <p class="sub">하나의 정보만 처리하는 경우와 여러 정보를 함께 활용하는 경우를 직접 실험해 보자.</p>
+  </header>
+
+  <!-- 모델 준비 -->
+  <section class="card loader" id="loader">
+    <div class="loader-row">
+      <div>
+        <h2 class="h-sm">⚙️ 1단계 · AI 모델 준비</h2>
+        <p class="muted small">
+          <b>EmbeddingGemma 2</b> 모델을 이 기기의 브라우저 안에서 실행합니다. 입력한 사진·소리·글은 서버로 보내지 않습니다.
+          저사양 기기(크롬북·태블릿)를 위해 <b>4비트(q4) 양자화</b> 모델을 쓰고, 필요한 인코더만 불러옵니다.
+        </p>
+      </div>
+      <div class="loader-actions">
+        <label class="chk"><input type="checkbox" id="optAudio" checked /> 소리 인코더 포함 <span class="muted">(+189MB)</span></label>
+        <label class="chk"><input type="checkbox" id="optWasm" /> GPU 쓰지 않기 <span class="muted">(호환 모드)</span></label>
+        <button class="btn primary" id="btnLoad">모델 불러오기 <span id="dlSize">(약 473MB)</span></button>
+      </div>
+    </div>
+    <div class="progress" id="progressWrap" hidden>
+      <div class="bar"><div class="fill" id="progressFill"></div></div>
+      <div class="small muted" id="progressText">준비 중…</div>
+    </div>
+    <div class="status small" id="statusLine">모델이 아직 준비되지 않았습니다. 처음 한 번만 내려받으며, 이후에는 브라우저에 저장된 파일을 다시 씁니다.</div>
+  </section>
+
+  <main class="grid">
+    <!-- 단일 모달 -->
+    <section class="card col-single">
+      <div class="tag blue">단일 모달 AI</div>
+      <p class="center small strong">한 번에 하나의 형태의 정보만 처리</p>
+
+      <div class="flow">
+        <div class="flow-box">
+          <div class="flow-title">입력: 사진 한 장</div>
+          <div class="thumbs" id="singlePick"></div>
+        </div>
+        <div class="arrow">▼</div>
+        <div class="flow-box">
+          <div class="flow-title">이미지 특징 표현 <span class="muted small">(768개의 숫자)</span></div>
+          <canvas class="vecstrip" id="singleVec" width="256" height="28"></canvas>
+        </div>
+        <div class="arrow">▼</div>
+        <div class="flow-box">
+          <div class="flow-title">이미지 정보 처리</div>
+          <p class="small muted">다른 <b>사진들</b>과만 비교할 수 있어요.</p>
+          <div id="singleRank" class="ranklist small"></div>
+        </div>
+        <div class="arrow">▼</div>
+        <div class="flow-box result">
+          <div class="flow-title">결과</div>
+          <div id="singleResult" class="small">사진을 골라 보세요.</div>
+        </div>
+      </div>
+      <p class="note small">예: 이미지 분류, 음성 인식, 텍스트 요약처럼 <b>하나의 모달리티</b>를 중심으로 처리합니다.
+        글이나 소리를 함께 넣으면 이 AI는 그것을 이해하지 못합니다.</p>
+    </section>
+
+    <!-- 멀티모달 -->
+    <section class="card col-multi">
+      <div class="tag green">멀티모달 AI</div>
+      <p class="center small strong">여러 형태의 정보를 함께 활용</p>
+
+      <div class="multi-layout">
+        <!-- 입력 3종 -->
+        <div class="inputs">
+          <div class="in-col mod-img">
+            <div class="in-head">🖼️ 이미지</div>
+            <div class="chips" id="chipsImg"></div>
+            <label class="btn ghost small-btn">📷 사진 올리기/찍기
+              <input type="file" accept="image/*" capture="environment" id="fileImg" hidden />
+            </label>
+            <canvas class="vecstrip" id="vecImg" width="256" height="20"></canvas>
+            <div class="in-foot">이미지 특징 표현</div>
+          </div>
+          <div class="in-col mod-aud">
+            <div class="in-head">🔊 소리</div>
+            <div class="chips" id="chipsAud"></div>
+            <div class="row-btns">
+              <button class="btn ghost small-btn" id="btnRec">🎙️ 5초 녹음</button>
+              <label class="btn ghost small-btn">📁 파일
+                <input type="file" accept="audio/*" id="fileAud" hidden />
+              </label>
+            </div>
+            <canvas class="vecstrip" id="vecAud" width="256" height="20"></canvas>
+            <div class="in-foot">소리 특징 표현</div>
+          </div>
+          <div class="in-col mod-txt">
+            <div class="in-head">📝 텍스트</div>
+            <div class="chips" id="chipsTxt"></div>
+            <form class="txt-form" id="formTxt">
+              <input type="text" id="inTxt" placeholder="예: 노란 새가 노래한다" maxlength="200" />
+              <button class="btn ghost small-btn" type="submit">추가</button>
+            </form>
+            <canvas class="vecstrip" id="vecTxt" width="256" height="20"></canvas>
+            <div class="in-foot">텍스트 특징 표현</div>
+          </div>
+        </div>
+
+        <div class="quick">
+          <button class="btn primary" id="btnAll">샘플 15개 한꺼번에 공간에 넣기</button>
+          <button class="btn ghost" id="btnClear">공간 비우기</button>
+          <span class="small muted" id="queueInfo"></span>
+        </div>
+
+        <!-- 공통 임베딩 공간 -->
+        <div class="space-wrap">
+          <div class="space-head">
+            <div>
+              <h3 class="h-sm">공통 임베딩 공간 <span class="muted">(Common Embedding Space)</span></h3>
+              <p class="small muted">768차원 벡터를 2차원으로 펼쳐(PCA) 보여 줍니다. <b>의미가 비슷하면 모달리티가 달라도 가까이</b> 놓입니다. 점을 누르면 그 점과 가장 가까운 것들을 이어 줍니다.</p>
+            </div>
+            <div class="legend small">
+              <span><i class="shape circle"></i>이미지</span>
+              <span><i class="shape square"></i>소리</span>
+              <span><i class="shape tri"></i>텍스트</span>
+            </div>
+          </div>
+          <div class="space-body">
+            <svg id="space" viewBox="0 0 600 420" role="img" aria-label="공통 임베딩 공간 2차원 지도"></svg>
+            <div class="space-empty" id="spaceEmpty">아직 공간이 비어 있어요. 위에서 샘플을 넣거나 직접 입력해 보세요.</div>
+          </div>
+          <div class="concept-legend small" id="conceptLegend"></div>
+        </div>
+
+        <!-- 결과 생성 -->
+        <div class="result-wrap">
+          <h3 class="h-sm">결과 생성 <span class="muted small">(LLM 없이: 공통 공간에서 '가장 가까운 설명 문장'을 찾아 조립)</span></h3>
+          <div id="resultBox" class="result-box small">공간 속 점을 하나 눌러 보세요.</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 유사도 행렬 -->
+  <section class="card">
+    <div class="matrix-head">
+      <div>
+        <h3 class="h-sm">🔍 유사도 행렬 — 같은 개념끼리는 모달리티가 달라도 점수가 높을까?</h3>
+        <p class="small muted">칸이 진할수록 두 벡터가 가깝습니다(코사인 유사도). 굵은 테두리는 <b>같은 개념·다른 모달리티</b> 쌍입니다.</p>
+      </div>
+      <div class="seg" id="simMode">
+        <button data-mode="center" class="on">간극 보정</button>
+        <button data-mode="raw">원본 코사인</button>
+        <button data-mode="anchor">텍스트 앵커 경유</button>
+      </div>
+    </div>
+    <div class="matrix-scroll"><table class="matrix" id="matrix"></table></div>
+    <div class="score small" id="scoreLine"></div>
+    <details class="explain small">
+      <summary>세 가지 보기 방식은 무엇이 다른가요?</summary>
+      <ul>
+        <li><b>원본 코사인</b>: 모델이 낸 벡터를 그대로 비교합니다. 멀티모달 모델에는 <b>모달리티 간극(modality gap)</b>이라는 현상이 있어,
+          모든 이미지는 이미지끼리, 모든 텍스트는 텍스트끼리 조금씩 한쪽으로 몰려 있습니다. 그래서 숫자 차이가 작게 보입니다.</li>
+        <li><b>간극 보정</b>: 모달리티마다 '평균 위치'를 미리 구해 두고(<code>data/means.json</code>) 빼 준 뒤 비교합니다.
+          모달리티 자체의 흔적을 지우고 <b>의미</b>만 남기는 방법입니다. 순위는 거의 같고, 차이가 더 또렷해집니다.</li>
+        <li><b>텍스트 앵커 경유</b>: 각 입력을 '새·강아지·바다…' 같은 설명 문장들과 얼마나 가까운지의 분포로 바꿔서 비교합니다.
+          이 모델은 <b>사진↔글, 소리↔글</b> 정렬이 특히 강하므로, 글을 다리로 삼으면 <b>사진↔소리</b> 연결도 또렷해집니다.</li>
+      </ul>
+    </details>
+  </section>
+
+  <!-- 비교표 -->
+  <section class="card">
+    <table class="compare">
+      <thead><tr><th>구분</th><th>단일 모달 AI</th><th>멀티모달 AI</th></tr></thead>
+      <tbody>
+        <tr><td>📥 입력</td><td>하나의 모달리티</td><td>여러 모달리티</td></tr>
+        <tr><td>⚙️ 처리 방식</td><td>개별 정보 처리</td><td>공통 임베딩 공간에서 관련 정보 결합</td></tr>
+        <tr><td>📤 출력</td><td>한 종류의 정보에 대한 결과</td><td>종합적인 결과</td></tr>
+      </tbody>
+    </table>
+    <p class="small muted foot">※ 개념 이해를 위한 단순화 예시이며, 모든 AI 모델이 동일한 구조로 동작하는 것은 아닙니다.
+      · 모델: <a href="https://huggingface.co/google/embeddinggemma-2" target="_blank" rel="noopener">google/embeddinggemma-2</a>
+      (<a href="https://huggingface.co/onnx-community/embeddinggemma-2-ONNX" target="_blank" rel="noopener">ONNX q4</a>, Transformers.js)
+      · 샘플 소리: ESC-50 (CC BY-NC 3.0) · <a href="CREDITS.md">출처 보기</a></p>
+  </section>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
