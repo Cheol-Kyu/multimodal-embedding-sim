@@ -6,7 +6,7 @@
 const TEXT_PREFIX = "task: classification | query: ";
 const VERSION = "v100"; // 배포마다 바꾸면 브라우저·GitHub Pages 캐시를 건너뜀
 const PALETTE10 = ["#e6194b", "#3cb44b", "#f58231", "#4363d8", "#911eb4", "#0fa5a5", "#d4a106", "#f032e6", "#7a5c2e", "#808000"];
-const GROUP_COLOR = { animal: "#d97706", nature: "#0284c7", human: "#db2777", home: "#7c3aed", city: "#16a34a", music: "#0f766e", user: "#64748b" };
+const GROUP_COLOR = { animal: "#d97706", nature: "#0284c7", human: "#db2777", home: "#7c3aed", city: "#16a34a", music: "#ca8a04", user: "#64748b" };
 // 묶음 하나를 볼 때 개념별 색: 10개까지는 고정 팔레트, 그 이상은 색상환을 고르게 나눔
 const conceptColor = (i, n) => (n <= 10 ? PALETTE10[i] : `hsl(${Math.round((i * 360) / n)}, 68%, 46%)`);
 
