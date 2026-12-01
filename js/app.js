@@ -4,9 +4,9 @@
 // - 3D: PCA 3성분으로 펼친 공통 공간을 캔버스에 그리고 끌어서 회전
 
 const TEXT_PREFIX = "task: classification | query: ";
-const VERSION = "v100"; // 배포마다 바꾸면 브라우저·GitHub Pages 캐시를 건너뜀
+const VERSION = "v12"; // 배포마다 바꾸면 브라우저·GitHub Pages 캐시를 건너뜀
 const PALETTE10 = ["#e6194b", "#3cb44b", "#f58231", "#4363d8", "#911eb4", "#0fa5a5", "#d4a106", "#f032e6", "#7a5c2e", "#808000"];
-const GROUP_COLOR = { animal: "#d97706", nature: "#0284c7", human: "#db2777", home: "#7c3aed", city: "#16a34a", music: "#ca8a04", user: "#64748b" };
+const GROUP_COLOR = { animal: "#d97706", nature: "#0284c7", human: "#db2777", home: "#7c3aed", city: "#16a34a", music: "#ca8a04", vehicle: "#16a34a", device: "#7c3aed", user: "#64748b" };
 // 묶음 하나를 볼 때 개념별 색: 10개까지는 고정 팔레트, 그 이상은 색상환을 고르게 나눔
 const conceptColor = (i, n) => (n <= 10 ? PALETTE10[i] : `hsl(${Math.round((i * 360) / n)}, 68%, 46%)`);
 
@@ -84,7 +84,7 @@ async function init() {
     el("b", {}, `${preset.model} · ${preset.dtype} · 이미지 토큰 ${preset.imageBudget}`),
     " 설정으로 미리 계산한 임베딩(약 " + Math.round(preset.vectors.data.length / 1024) + "KB)을 불러왔습니다. 모델을 받지 않아도 바로 탐색할 수 있어요.");
   buildGroupSel(); buildSingle(); buildLegend();
-  selectedId = items.find((it) => it.key === "txt:dog")?.id ?? null;
+  selectedId = (items.find((it) => it.key === "txt:chirping_birds") || items.find((it) => it.mod === "txt"))?.id ?? null;
   renderAll();
 }
 
@@ -167,7 +167,7 @@ const nearestIn = (it, mod, pool) => pool.filter((o) => o.mod === mod && o.id !=
   .map((o) => ({ o, s: sim(it, o) })).sort((a, b) => b.s - a.s)[0];
 
 // ─────────────────────────────────────────────
-// 5. PCA 3성분
+// 5. PCA
 // ─────────────────────────────────────────────
 function pca(vectors, k = 3) {
   const n = vectors.length, d = vectors[0].length;
@@ -190,72 +190,63 @@ function pca(vectors, k = 3) {
 }
 
 // ─────────────────────────────────────────────
-// 6. 3D 캔버스
+// 6. 2D 공통 임베딩 공간 (개념도)
+//    학습 포인트: "의미적으로 관련된 정보는 가까운 위치에 표현될 수 있음"
 // ─────────────────────────────────────────────
 const cv = $("#space3d");
 const ctx = cv.getContext("2d");
-const view = { yaw: -0.6, pitch: 0.35, zoom: 1, spin: true, fit: true, pos: new Map(), W: 600, H: 460 };
+const view = { fit: true, pos: new Map(), anchorPos: new Map(), W: 600, H: 440 };
 let proj = []; // 화면 좌표 캐시 (클릭 판정)
 
 // 개념 지도: 각 점을 '개념 설명 문장(앵커)들과 얼마나 가까운지'의 분포로 앵커 위치를 가중 평균한 곳에 놓는다.
-// 앵커 위치는 설명 문장끼리의 유사도로 미리 배치(t-SNE)해 두었다 → 관련 개념(예: 강아지·고양이)은 가까이,
+// 앵커 위치는 설명 문장끼리의 유사도로 미리 배치(t-SNE 2D)해 두었다 → 관련 개념(예: 강아지·고양이)은 가까이,
 // 그리고 사진·소리·글이 같은 개념을 가리키면 같은 자리에 모인다. 모든 값은 모델의 유사도에서 나온다.
 function conceptMapPos(it) {
   const tau = preset.mapTau || 0.03;
   const s = anchors.map((a) => dot(it.c, a.c) / tau);
   const mx = Math.max(...s);
   const w = s.map((x) => Math.exp(x - mx)); const z = w.reduce((p, q) => p + q, 0);
-  const out = [0, 0, 0];
-  anchors.forEach((a, j) => { for (let d = 0; d < 3; d++) out[d] += (w[j] / z) * a.pos[d]; });
+  const out = [0, 0];
+  anchors.forEach((a, j) => { out[0] += (w[j] / z) * a.pos[0]; out[1] += (w[j] / z) * a.pos[1]; });
   return out;
 }
 let mapMode = "concept";
 function layout() {
   const vis = visibleItems();
-  view.pos.clear();
-  view.anchorPos = new Map();
+  view.pos.clear(); view.anchorPos = new Map();
+  let pts, ap = [];
+  const vc = new Set(visibleConcepts().map((c) => c.key));
   if (mapMode === "concept") {
-    // 보이는 범위에 맞춰 가운데 정렬·확대 (묶음 하나만 보면 그 부분을 크게)
-    const vc = new Set(visibleConcepts().map((c) => c.key));
-    const pts = vis.map(conceptMapPos), ap = anchors.filter((a) => vc.has(a.key)).map((a) => a.pos);
-    const all = pts.concat(ap);
-    if (!all.length) return;
-    const mu = [0, 1, 2].map((d) => all.reduce((p, q) => p + q[d], 0) / all.length);
-    const r = all.map((p) => Math.hypot(p[0] - mu[0], p[1] - mu[1], p[2] - mu[2])).sort((x, y) => x - y);
-    const m = Math.max(1e-6, r[Math.floor(r.length * 0.85)] || r[r.length - 1]);
-    const squash = (x) => (Math.abs(x) <= 1 ? x : Math.sign(x) * (1 + Math.tanh(Math.abs(x) - 1) * 0.4));
-    const f = (p) => p.map((x, d) => squash((x - mu[d]) / m));
-    vis.forEach((it, i) => view.pos.set(it.id, f(pts[i])));
-    anchors.forEach((a) => { if (vc.has(a.key)) view.anchorPos.set(a.key, f(a.pos)); });
-    return;
+    pts = vis.map(conceptMapPos);
+    ap = anchors.filter((a) => vc.has(a.key)).map((a) => [a.key, a.pos]);
+  } else {
+    if (vis.length < 2) { vis.forEach((it) => view.pos.set(it.id, [0, 0])); return; }
+    pts = pca(vis.map(vecFor), 2);
   }
-  if (vis.length < 2) { vis.forEach((it) => view.pos.set(it.id, [0, 0, 0])); return; }
-  const P = pca(vis.map(vecFor), 3);
-  // 멀리 떨어진 몇 점 때문에 나머지가 가운데로 뭉치지 않도록 85% 지점 거리로 크기를 맞추고 바깥은 살짝 눌러 둔다
-  const r = P.map((p) => Math.hypot(...p)).sort((x, y) => x - y);
-  const m = r[Math.floor(r.length * 0.85)] || r[r.length - 1] || 1;
-  const squash = (x) => (Math.abs(x) <= 1 ? x : Math.sign(x) * (1 + Math.tanh(Math.abs(x) - 1) * 0.4));
-  vis.forEach((it, i) => view.pos.set(it.id, P[i].map((x) => squash(x / m))));
+  const all = pts.concat(ap.map((x) => x[1]));
+  if (!all.length) return;
+  // 보이는 점들이 화면을 꽉 채우도록 [-1, 1]로 맞춘다 (가로·세로 같은 배율 → 거리 비율 유지)
+  const xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
+  const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+  const half = Math.max(1e-6, (Math.max(...xs) - Math.min(...xs)) / 2, (Math.max(...ys) - Math.min(...ys)) / 2);
+  const f = (p) => [(p[0] - cx) / half, (p[1] - cy) / half];
+  vis.forEach((it, i) => view.pos.set(it.id, f(pts[i])));
+  for (const [k, p] of ap) view.anchorPos.set(k, f(p));
 }
 
 function resizeCanvas() {
   const w = cv.parentElement.clientWidth;
-  const h = Math.round(Math.min(Math.max(w * 0.72, 320), 560));
+  const h = Math.round(Math.min(Math.max(w * (w < 640 ? 1.0 : 0.62), 300), 520)); // 좁은 화면은 정사각형에 가깝게
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   cv.width = w * dpr; cv.height = h * dpr; cv.style.height = h + "px";
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   view.W = w; view.H = h;
 }
-
-function project([x, y, z]) {
-  const cy = Math.cos(view.yaw), sy = Math.sin(view.yaw), cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
-  const x1 = cy * x + sy * z, z1 = -sy * x + cy * z;
-  const y2 = cp * y - sp * z1, z2 = sp * y + cp * z1;
-  const f = 3.2 / (3.2 - z2);
-  const s = Math.min(view.W, view.H) * 0.38 * view.zoom;
-  return [view.W / 2 + x1 * s * f, view.H / 2 - y2 * s * f, z2, f];
+const PAD = { l: 52, r: 44, t: 44, b: 44 };
+function project([x, y]) {
+  const w = view.W - PAD.l - PAD.r, h = view.H - PAD.t - PAD.b, s = Math.min(w, h) / 2;
+  return [PAD.l + w / 2 + x * s, PAD.t + h / 2 - y * s];
 }
-
 const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 function shape(mod, x, y, r) {
@@ -264,49 +255,51 @@ function shape(mod, x, y, r) {
   else if (mod === "aud") ctx.rect(x - r * 0.9, y - r * 0.9, r * 1.8, r * 1.8);
   else { ctx.moveTo(x, y - r * 1.2); ctx.lineTo(x + r * 1.1, y + r * 0.85); ctx.lineTo(x - r * 1.1, y + r * 0.85); ctx.closePath(); }
 }
+function hexA(hex, a) { // "#rrggbb" → rgba
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+}
+// 같은 개념의 세 점 + 그 개념의 중심
+function conceptCluster(key) {
+  const ps = visibleItems().filter((o) => o.concept === key).map((o) => project(view.pos.get(o.id)));
+  if (!ps.length) return null;
+  const cx = avg(ps.map((p) => p[0])), cy = avg(ps.map((p) => p[1]));
+  const r = Math.max(...ps.map((p) => Math.hypot(p[0] - cx, p[1] - cy)));
+  return { cx, cy, r, n: ps.length };
+}
 
 function draw() {
   const ink = cssVar("--ink"), muted = cssVar("--muted"), line = cssVar("--line"), card = cssVar("--card");
   ctx.clearRect(0, 0, view.W, view.H);
   const vis = visibleItems();
+  // 축 (그림의 '의미 차원 1·2')
+  ctx.strokeStyle = line; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(PAD.l - 10, view.H - PAD.b + 10); ctx.lineTo(view.W - PAD.r + 10, view.H - PAD.b + 10);
+  ctx.moveTo(PAD.l - 10, view.H - PAD.b + 10); ctx.lineTo(PAD.l - 10, PAD.t - 16); ctx.stroke();
+  ctx.fillStyle = muted; ctx.font = "12px 'Noto Sans KR', sans-serif";
+  ctx.textAlign = "right"; ctx.fillText("의미 차원 1 →", view.W - PAD.r + 8, view.H - PAD.b + 26);
+  ctx.save(); ctx.translate(PAD.l - 24, PAD.t + 40); ctx.rotate(-Math.PI / 2); ctx.textAlign = "right"; ctx.fillText("의미 차원 2 →", 0, 0); ctx.restore();
   if (!vis.length) {
-    ctx.fillStyle = muted; ctx.font = "14px 'Noto Sans KR', sans-serif"; ctx.textAlign = "center";
-    ctx.fillText("표시할 점이 없어요. 위에서 묶음이나 모달리티를 골라 보세요.", view.W / 2, view.H / 2);
+    ctx.textAlign = "center"; ctx.fillText("표시할 점이 없어요. 위에서 묶음이나 모달리티를 골라 보세요.", view.W / 2, view.H / 2);
     proj = []; return;
   }
-  // 축
-  ctx.lineWidth = 1; ctx.font = "11px 'Noto Sans KR', sans-serif"; ctx.textAlign = "center";
-  (mapMode === "concept" ? [[1.15, 0, 0, ""], [0, 1.15, 0, ""], [0, 0, 1.15, ""]] : [[1.15, 0, 0, "의미 축 1"], [0, 1.15, 0, "의미 축 2"], [0, 0, 1.15, "의미 축 3"]]).forEach(([x, y, z, t]) => {
-    const A = project([x, y, z]), B = project([-x, -y, -z]);
-    ctx.strokeStyle = line; ctx.beginPath(); ctx.moveTo(B[0], B[1]); ctx.lineTo(A[0], A[1]); ctx.stroke();
-    ctx.fillStyle = muted; ctx.fillText(t, A[0], A[1] - 4);
-  });
 
-  // 개념 지도: 개념 이름(앵커 위치)을 옅게 표시
-  if (mapMode === "concept" && view.anchorPos) {
-    ctx.textAlign = "center"; ctx.lineWidth = 3;
-    const vc = visibleConcepts();
-    if (vc.length > 30) {
-      // 개념이 많을 때: 개념 이름 대신 묶음 이름을 묶음 중심에 크게
-      ctx.font = "bold 14px 'Noto Sans KR', sans-serif";
-      for (const [g, name] of Object.entries(preset.groups)) {
-        const ps = [...view.anchorPos].filter(([k]) => conceptByKey[k].group === g).map(([, p]) => p);
-        if (!ps.length) continue;
-        const P = project([0, 1, 2].map((d) => ps.reduce((a, p) => a + p[d], 0) / ps.length));
-        ctx.globalAlpha = 0.8; ctx.strokeStyle = card; ctx.strokeText(name, P[0], P[1]);
-        ctx.fillStyle = GROUP_COLOR[g]; ctx.fillText(name, P[0], P[1]);
-      }
-    } else {
-      ctx.font = "bold 12px 'Noto Sans KR', sans-serif";
-      for (const [k, p3] of view.anchorPos) {
-        const c = conceptByKey[k], P = project(p3);
-        ctx.globalAlpha = 0.55; ctx.strokeStyle = card; ctx.strokeText(c.ko, P[0], P[1] - 12);
-        ctx.fillStyle = group === "all" ? GROUP_COLOR[c.group] : conceptColor(vc.findIndex((x) => x.key === k), vc.length);
-        ctx.fillText(c.ko, P[0], P[1] - 12);
-      }
+  // 묶음 영역: 같은 묶음(예: 동물)의 점들을 옅은 타원으로 감싸 '관련된 개념끼리 가깝다'를 보여 준다
+  if (mapMode === "concept") {
+    for (const [g, name] of Object.entries(preset.groups)) {
+      const ps = vis.filter((o) => o.group === g).map((o) => project(view.pos.get(o.id)));
+      if (ps.length < 2) continue;
+      const cx = avg(ps.map((p) => p[0])), cy = avg(ps.map((p) => p[1]));
+      const pad = Math.min(26, view.W * 0.05);
+      const rx = Math.max(30, ...ps.map((p) => Math.abs(p[0] - cx))) + pad, ry = Math.max(26, ...ps.map((p) => Math.abs(p[1] - cy))) + pad;
+      ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fillStyle = hexA(GROUP_COLOR[g], 0.08); ctx.fill();
+      ctx.strokeStyle = hexA(GROUP_COLOR[g], 0.35); ctx.setLineDash([6, 5]); ctx.lineWidth = 1.5; ctx.stroke(); ctx.setLineDash([]);
+      ctx.font = "bold 13px 'Noto Sans KR', sans-serif"; ctx.textAlign = "center"; ctx.fillStyle = GROUP_COLOR[g];
+      ctx.fillText(name, cx, cy - ry - 6);
     }
-    ctx.globalAlpha = 1;
   }
+
   const sel = vis.find((x) => x.id === selectedId);
   const focus = new Set();
   const links = [];
@@ -314,47 +307,72 @@ function draw() {
     focus.add(sel.id);
     if (sel.concept) vis.filter((o) => o.concept === sel.concept).forEach((o) => focus.add(o.id));
     for (const mod of ["img", "aud", "txt"]) {
-      if (mod === sel.mod) continue; // 다른 모달리티와의 연결만 보여 준다
+      if (mod === sel.mod) continue;
       const nn = nearestIn(sel, mod, vis);
       if (nn) { links.push({ o: nn.o, s: nn.s, mod }); focus.add(nn.o.id); }
     }
   }
-  proj = vis.map((it) => ({ it, p: project(view.pos.get(it.id) || [0, 0, 0]) })).sort((a, b) => a.p[2] - b.p[2]);
 
-  // 선택한 점 → 각 모달리티에서 가장 가까운 점
-  if (sel) {
+  // 선택한 개념: 같은 의미 → 가까이 (원으로 묶기) / 가장 먼 개념 → 멀리 (화살표)
+  const lesson = sel?.concept ? lessonFor(sel.concept) : null;
+  if (lesson && mapMode === "concept") {
+    const A = conceptCluster(sel.concept), B = conceptCluster(lesson.far.key);
+    if (A) {
+      ctx.beginPath(); ctx.arc(A.cx, A.cy, A.r + 18, 0, Math.PI * 2);
+      ctx.strokeStyle = "#16a34a"; ctx.lineWidth = 2.5; ctx.stroke();
+      ctx.font = "bold 12px 'Noto Sans KR', sans-serif"; ctx.textAlign = "center"; ctx.lineWidth = 4;
+      const ty = A.cy + A.r + 34;
+      ctx.strokeStyle = card; ctx.strokeText("같은 의미 → 가까이", A.cx, ty); ctx.fillStyle = "#16a34a"; ctx.fillText("같은 의미 → 가까이", A.cx, ty);
+    }
+    if (A && B) {
+      ctx.setLineDash([8, 6]); ctx.strokeStyle = "#dc2626"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(A.cx, A.cy); ctx.lineTo(B.cx, B.cy); ctx.stroke(); ctx.setLineDash([]);
+      const mx = (A.cx + B.cx) / 2, my = (A.cy + B.cy) / 2 - 6;
+      ctx.font = "bold 12px 'Noto Sans KR', sans-serif"; ctx.textAlign = "center"; ctx.lineWidth = 4;
+      const t = `다른 의미(${conceptByKey[lesson.far.key].ko}) → 멀리`;
+      ctx.strokeStyle = card; ctx.strokeText(t, mx, my); ctx.fillStyle = "#dc2626"; ctx.fillText(t, mx, my);
+    }
+  }
+
+  proj = vis.map((it) => ({ it, p: project(view.pos.get(it.id) || [0, 0]) }));
+  // 선택한 점 → 다른 모달리티에서 가장 가까운 점
+  if (sel && !(lesson && mapMode === "concept")) {
     const ps = project(view.pos.get(sel.id));
     for (const l of links) {
       const q = project(view.pos.get(l.o.id));
       ctx.setLineDash([5, 4]); ctx.lineWidth = 2; ctx.strokeStyle = MOD[l.mod].color;
-      ctx.beginPath(); ctx.moveTo(ps[0], ps[1]); ctx.lineTo(q[0], q[1]); ctx.stroke();
-      ctx.setLineDash([]); ctx.font = "bold 11px 'Noto Sans KR', sans-serif"; ctx.textAlign = "center";
-      const mx = (ps[0] + q[0]) / 2, my = (ps[1] + q[1]) / 2 - 4;
-      ctx.lineWidth = 3; ctx.strokeStyle = card; ctx.strokeText(fmt(l.s), mx, my);
-      ctx.fillStyle = MOD[l.mod].color; ctx.fillText(fmt(l.s), mx, my);
+      ctx.beginPath(); ctx.moveTo(ps[0], ps[1]); ctx.lineTo(q[0], q[1]); ctx.stroke(); ctx.setLineDash([]);
     }
   }
-  // 점 (멀리 있는 것부터)
-  const many = vis.length > 45;
-  for (const { it, p } of proj) {
+  // 점들: 같은 개념의 점이 겹치지 않도록 모양별로 살짝 비켜 그린다
+  const OFF = { img: [-9, 0], aud: [9, 0], txt: [0, -10] };
+  const tight = mapMode === "concept";
+  for (const h of proj) {
+    const { it } = h;
+    if (tight) h.p = [h.p[0] + OFF[it.mod][0], h.p[1] + OFF[it.mod][1]];
     const on = focus.has(it.id);
-    const r = (on ? 7.5 : many ? 4.5 : 6) * p[3];
-    ctx.globalAlpha = sel && !on ? 0.3 : 0.95;
-    shape(it.mod, p[0], p[1], r);
+    ctx.globalAlpha = sel && !on ? 0.4 : 1;
+    shape(it.mod, h.p[0], h.p[1], on ? 8 : 6.5);
     ctx.fillStyle = colorOf(it); ctx.fill();
-    ctx.lineWidth = it.id === selectedId ? 2.5 : 1; ctx.strokeStyle = it.id === selectedId ? ink : card; ctx.stroke();
+    ctx.lineWidth = it.id === selectedId ? 2.5 : 1.2; ctx.strokeStyle = it.id === selectedId ? ink : card; ctx.stroke();
   }
   ctx.globalAlpha = 1;
-  // 라벨: 선택과 관련된 점·내 입력은 항상, 점이 적고 선택이 없으면 모두
-  ctx.font = "11px 'Noto Sans KR', sans-serif"; ctx.lineWidth = 3;
+  // 개념 이름: 개념 지도에서는 개념마다 한 번 (세 점 아래), PCA에서는 점마다
+  ctx.font = "12px 'Noto Sans KR', sans-serif"; ctx.lineWidth = 3; ctx.textAlign = "center";
+  if (tight) {
+    for (const c of visibleConcepts()) {
+      const C = conceptCluster(c.key); if (!C) continue;
+      const on = sel?.concept === c.key;
+      ctx.font = (on ? "bold 13px" : "12px") + " 'Noto Sans KR', sans-serif";
+      ctx.globalAlpha = sel && !on ? 0.55 : 1;
+      ctx.strokeStyle = card; ctx.strokeText(c.ko, C.cx, C.cy + 22); ctx.fillStyle = ink; ctx.fillText(c.ko, C.cx, C.cy + 22);
+    }
+    ctx.globalAlpha = 1;
+  }
   for (const { it, p } of proj) {
-    if (!(focus.has(it.id) || it.user || (!many && !sel && mapMode !== "concept"))) continue;
+    if (tight && !it.user) continue;
     const t = shortLabel(it);
-    const right = p[0] > view.W - 110;
-    ctx.textAlign = right ? "right" : "left";
-    const x = p[0] + (right ? -10 : 10);
-    ctx.strokeStyle = card; ctx.strokeText(t, x, p[1] + 4);
-    ctx.fillStyle = ink; ctx.fillText(t, x, p[1] + 4);
+    ctx.strokeStyle = card; ctx.strokeText(t, p[0], p[1] + 20); ctx.fillStyle = ink; ctx.fillText(t, p[0], p[1] + 20);
   }
 }
 
@@ -364,20 +382,45 @@ const shortLabel = (it) => {
   return icon + " " + conceptByKey[it.concept].ko;
 };
 
-// 회전 · 확대 · 선택
-let drag = null;
-cv.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, y: e.clientY, moved: 0 }; cv.setPointerCapture(e.pointerId); view.spin = false; updateSpinBtn(); });
-cv.addEventListener("pointermove", (e) => {
-  if (drag) {
-    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-    drag.moved += Math.abs(dx) + Math.abs(dy); drag.x = e.clientX; drag.y = e.clientY;
-    view.yaw += dx * 0.01; view.pitch = Math.max(-1.4, Math.min(1.4, view.pitch + dy * 0.01));
-    $("#tip").hidden = true; requestDraw();
-  } else hover(e);
-});
-cv.addEventListener("pointerup", (e) => { if (drag && drag.moved < 6) pick(e); drag = null; });
+// ── 학습 포인트: 선택한 개념의 세 모달리티 유사도 vs 가장 먼 개념과의 유사도 (모델이 계산한 값)
+function lessonFor(key) {
+  const mine = items.filter((o) => o.concept === key && !o.user);
+  if (mine.length < 2) return null;
+  const within = [];
+  const csim = (a, b) => dot(a.c, b.c); // 간극 보정 코사인: 관련 정도의 '중간값'까지 살아 있다
+  for (let i = 0; i < mine.length; i++) for (let j = i + 1; j < mine.length; j++) within.push(csim(mine[i], mine[j]));
+  const others = concepts.filter((c) => c.key !== key).map((c) => {
+    const os = items.filter((o) => o.concept === c.key && !o.user);
+    const s = []; for (const a of mine) for (const b of os) if (a.mod !== b.mod) s.push(csim(a, b));
+    return { key: c.key, s: avg(s), group: c.group };
+  }).sort((a, b) => a.s - b.s);
+  const near = others.filter((o) => o.group === conceptByKey[key].group).sort((a, b) => b.s - a.s)[0];
+  return { within: avg(within), far: others[0], near };
+}
+function renderLesson() {
+  const box = $("#lesson"); if (!box) return;
+  const sel = items.find((x) => x.id === selectedId);
+  const key = sel?.concept;
+  box.innerHTML = "";
+  box.append(el("div", { class: "lesson-title" }, "💡 학습 포인트: 의미적으로 관련된 정보는 가까운 위치에 표현될 수 있어요"));
+  if (!key) { box.append(el("div", { class: "muted" }, "지도에서 점을 하나 눌러 보세요. 같은 개념의 사진·소리·글이 얼마나 가까운지 숫자로 보여 드려요.")); return; }
+  const L = lessonFor(key); if (!L) return;
+  const c = conceptByKey[key], far = conceptByKey[L.far.key], near = L.near && conceptByKey[L.near.key];
+  const top = Math.max(L.within, 0.01);
+  const bar = (label, v, color) => el("div", { class: "lbar" }, el("span", {}, label),
+    el("div", { class: "minibar" }, el("i", { style: `width:${Math.max(2, Math.min(100, (100 * v) / top))}%; background:${color}` })), el("b", {}, fmt(v)));
+  box.append(
+    el("div", { class: "lesson-grid" },
+      bar(`「${c.ko}」 사진·소리·글끼리`, L.within, "#16a34a"),
+      near ? bar(`「${c.ko}」 ↔ 같은 묶음 「${near.ko}」`, L.near.s, "#d97706") : null,
+      bar(`「${c.ko}」 ↔ 다른 묶음 「${far.ko}」`, L.far.s, "#dc2626")),
+    el("div", { class: "muted" }, `숫자는 모델이 계산한 코사인 유사도(모달리티 간극 보정, 서로 다른 모달리티끼리의 평균)입니다. 클수록 공간에서 가깝습니다. 같은 개념은 모달리티가 달라도 가장 가깝고, 같은 묶음의 개념은 그다음, 관련 없는 개념은 가장 멉니다.`));
+}
+
+// 선택 · 마우스 올리기
+cv.addEventListener("click", (e) => { const h = hitTest(e); if (h) select(h.it.id); });
+cv.addEventListener("pointermove", (e) => hover(e));
 cv.addEventListener("pointerleave", () => { $("#tip").hidden = true; });
-cv.addEventListener("wheel", (e) => { e.preventDefault(); view.zoom = Math.max(0.5, Math.min(4, view.zoom * (e.deltaY < 0 ? 1.1 : 0.9))); requestDraw(); }, { passive: false });
 document.querySelectorAll("#mapMode button").forEach((b) => b.addEventListener("click", () => {
   mapMode = b.dataset.map;
   document.querySelectorAll("#mapMode button").forEach((x) => x.classList.toggle("on", x === b));
@@ -385,15 +428,9 @@ document.querySelectorAll("#mapMode button").forEach((b) => b.addEventListener("
   view.fit = true; renderAll();
 }));
 const MAP_HELP = {
-  concept: "개념 지도: 각 점을 '개념 설명 문장'들과 얼마나 가까운지에 따라 놓았습니다. 관련된 개념은 가까이, 같은 개념의 사진·소리·글은 한자리에 모입니다.",
-  pca: "PCA: 768차원 벡터를 가장 많이 퍼진 세 방향으로 그대로 잘라 본 그림입니다. 3차원으로 줄이면서 정보가 많이 사라져 군집이 흐릿하게 보입니다.",
+  concept: "개념 지도: 각 점을 '개념 설명 문장'들과 얼마나 가까운지에 따라 놓았습니다. 같은 개념의 사진·소리·글은 한자리에, 관련된 개념은 가까이 모입니다.",
+  pca: "PCA: 768차원 벡터를 가장 많이 퍼진 두 방향으로 그대로 잘라 본 그림입니다. 2차원으로 줄이면서 정보가 많이 사라져 군집이 흐릿하게 보입니다.",
 };
-$("#btnZoomIn").onclick = () => { view.zoom = Math.min(4, view.zoom * 1.25); requestDraw(); };
-$("#btnZoomOut").onclick = () => { view.zoom = Math.max(0.5, view.zoom / 1.25); requestDraw(); };
-$("#btnReset").onclick = () => { view.yaw = -0.6; view.pitch = 0.35; view.zoom = 1; requestDraw(); };
-$("#btnSpin").onclick = () => { view.spin = !view.spin; updateSpinBtn(); if (view.spin) requestAnimationFrame(tick); };
-function updateSpinBtn() { $("#btnSpin").textContent = view.spin ? "⟳ 회전 멈춤" : "⟳ 자동 회전"; }
-
 function hitTest(e) {
   const r = cv.getBoundingClientRect();
   const x = e.clientX - r.left, y = e.clientY - r.top;
@@ -401,9 +438,9 @@ function hitTest(e) {
   for (const h of proj) { const d = (h.p[0] - x) ** 2 + (h.p[1] - y) ** 2; if (d <= bd) { bd = d; best = h; } }
   return best;
 }
-function pick(e) { const h = hitTest(e); if (h) select(h.it.id); }
 function hover(e) {
   const h = hitTest(e), tip = $("#tip");
+  cv.style.cursor = h ? "pointer" : "default";
   if (!h) { tip.hidden = true; return; }
   tip.innerHTML = "";
   tip.append(`${MOD[h.it.mod].icon} ${h.it.label}`);
@@ -413,19 +450,9 @@ function hover(e) {
 }
 let drawPending = false;
 function requestDraw() { if (!drawPending) { drawPending = true; requestAnimationFrame(() => { drawPending = false; draw(); }); } }
-let lastT = 0, onScreen = true, spinning = false;
-function tick(t = 0) {
-  if (!view.spin || !onScreen) { spinning = false; return; }
-  spinning = true;
-  if (t - lastT > 40) { view.yaw += 0.006; draw(); lastT = t; } // 저사양 기기 배려: 약 25fps
-  requestAnimationFrame(tick);
-}
-function startSpin() { if (!spinning) requestAnimationFrame(tick); }
-// 화면에 보일 때만 회전 (배터리 절약)
-new IntersectionObserver((es) => { onScreen = es[0].isIntersecting; if (onScreen && view.spin) startSpin(); }).observe(cv);
 window.addEventListener("resize", () => { resizeCanvas(); requestDraw(); });
 
-function select(id) { selectedId = id; renderResult(); requestDraw(); }
+function select(id) { selectedId = id; renderResult(); renderLesson(); requestDraw(); }
 
 // ─────────────────────────────────────────────
 // 7. 결과 생성 (No-LLM: 검색 + 템플릿)
@@ -772,7 +799,7 @@ function renderAll() {
   $("#cntImg").textContent = `(${vis.filter((x) => x.mod === "img").length}개 표시)`;
   $("#cntAud").textContent = `(${vis.filter((x) => x.mod === "aud").length}개 표시)`;
   $("#cntTxt").textContent = `(${vis.filter((x) => x.mod === "txt").length}개 표시)`;
-  requestDraw(); renderResult(); renderMatrix();
+  requestDraw(); renderResult(); renderLesson(); renderMatrix();
 }
 
 resizeCanvas();

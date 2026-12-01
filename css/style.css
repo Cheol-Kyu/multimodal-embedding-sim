@@ -203,3 +203,11 @@ code { font-size: .9em; background: var(--blue-soft); padding: 1px 4px; border-r
 
 .map-mode { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0 8px; }
 #matrixCanvas { display: block; cursor: crosshair; image-rendering: pixelated; }
+
+/* v5: 2D 개념도 · 학습 포인트 */
+#space3d { cursor: default; touch-action: manipulation; }
+.lesson { margin-top: 10px; border: 2px solid #16a34a; border-radius: 12px; padding: 10px 12px; background: var(--green-soft); }
+.lesson-title { font-weight: 900; font-size: 15px; margin-bottom: 6px; }
+.lesson-grid { display: grid; gap: 4px; margin: 6px 0; }
+.lbar { display: grid; grid-template-columns: minmax(150px, 260px) 1fr 44px; gap: 8px; align-items: center; }
+@media (max-width: 600px) { .lbar { grid-template-columns: 1fr 70px 40px; } }

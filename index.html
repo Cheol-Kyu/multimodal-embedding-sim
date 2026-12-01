@@ -4,11 +4,11 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>공통 임베딩 공간 시뮬레이터</title>
-  <meta name="description" content="단일 모달 AI와 멀티모달 AI를 비교하고, 이미지·소리·텍스트 300개가 하나의 3차원 공통 임베딩 공간에서 어떻게 만나는지 브라우저 안에서 직접 실험하는 학습용 시뮬레이션" />
+  <meta name="description" content="단일 모달 AI와 멀티모달 AI를 비교하고, 이미지·소리·텍스트 36개가 하나의 공통 임베딩 공간에서 어떻게 만나는지 브라우저 안에서 직접 실험하는 학습용 시뮬레이션" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;900&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/style.css?v100" />
+  <link rel="stylesheet" href="css/style.css?v12" />
 </head>
 <body>
   <header class="hero">
@@ -38,7 +38,7 @@
       <div class="bar"><div class="fill" id="progressFill"></div></div>
       <div class="small muted" id="progressText">준비 중…</div>
     </div>
-    <div class="status small" id="statusLine">모델 없이도 아래의 샘플 300개(이미지 100 · 소리 100 · 텍스트 100)로 바로 실험할 수 있습니다. 직접 만든 입력을 넣을 때만 모델을 내려받으세요.</div>
+    <div class="status small" id="statusLine">모델 없이도 아래의 샘플 36개(이미지 12 · 소리 12 · 텍스트 12)로 바로 실험할 수 있습니다. 직접 만든 입력을 넣을 때만 모델을 내려받으세요.</div>
   </section>
 
   <main class="grid">
@@ -60,7 +60,7 @@
         <div class="arrow">▼</div>
         <div class="flow-box">
           <div class="flow-title">이미지 정보 처리</div>
-          <p class="small muted">사진 100장 중 <b>다른 사진들</b>과만 비교할 수 있어요.</p>
+          <p class="small muted">사진 12장 중 <b>다른 사진들</b>과만 비교할 수 있어요.</p>
           <div id="singleRank" class="ranklist small"></div>
         </div>
         <div class="arrow">▼</div>
@@ -126,15 +126,15 @@
       <div class="space-wrap">
         <div class="space-head">
           <div>
-            <h3 class="h-sm">공통 임베딩 공간 <span class="muted">(Common Embedding Space · 3D)</span></h3>
-            <p class="small muted">768차원 벡터를 3차원 그림으로 보여 줍니다. <b>끌어서 돌려 보세요.</b>
-              의미가 비슷하면 모달리티가 달라도 가까이 놓입니다. 점을 누르면 같은 개념의 세 점과 가장 가까운 점들이 표시됩니다.</p>
+            <h3 class="h-sm">공통 임베딩 공간 <span class="muted">(Common Embedding Space)</span></h3>
+            <p class="small muted">사진·소리·글이 모두 같은 768차원 공간의 점이 됩니다. 그 공간을 2차원 지도로 펼쳐 보면,
+              <b>의미가 비슷한 정보는 모달리티가 달라도 가까이</b> 놓입니다. 점을 눌러 보세요.</p>
             <div class="map-mode">
               <div class="seg" id="mapMode">
                 <button data-map="concept" class="on">개념 지도</button>
                 <button data-map="pca">PCA (단순 축소)</button>
               </div>
-              <span class="small muted" id="mapHelp">개념 지도: 각 점을 '개념 설명 문장'들과 얼마나 가까운지에 따라 놓았습니다. 관련된 개념은 가까이, 같은 개념의 사진·소리·글은 한자리에 모입니다.</span>
+              <span class="small muted" id="mapHelp">개념 지도: 각 점을 '개념 설명 문장'들과 얼마나 가까운지에 따라 놓았습니다. 같은 개념의 사진·소리·글은 한자리에, 관련된 개념은 가까이 모입니다.</span>
             </div>
           </div>
           <div class="legend small">
@@ -144,16 +144,11 @@
           </div>
         </div>
         <div class="space-body" id="spaceBody">
-          <canvas id="space3d" aria-label="공통 임베딩 공간 3차원 지도"></canvas>
-          <div class="space-tools">
-            <button class="btn ghost small-btn" id="btnSpin" title="자동 회전">⟳ 회전 멈춤</button>
-            <button class="btn ghost small-btn" id="btnZoomIn" title="확대">＋</button>
-            <button class="btn ghost small-btn" id="btnZoomOut" title="축소">－</button>
-            <button class="btn ghost small-btn" id="btnReset" title="시점 초기화">↺</button>
-          </div>
+          <canvas id="space3d" aria-label="공통 임베딩 공간 2차원 지도"></canvas>
           <div class="tooltip small" id="tip" hidden></div>
         </div>
         <div class="concept-legend small" id="groupLegend"></div>
+        <div class="lesson small" id="lesson"></div>
       </div>
 
       <!-- 결과 생성 -->
@@ -193,7 +188,7 @@
           모든 이미지는 이미지끼리, 모든 텍스트는 텍스트끼리 조금씩 한쪽으로 몰려 있습니다. 그래서 숫자 차이가 작게 보입니다.</li>
         <li><b>간극 보정</b>: 모달리티마다 '평균 위치'를 미리 구해 두고(<code>data/means.json</code>) 빼 준 뒤 비교합니다.
           모달리티 자체의 흔적을 지우고 <b>의미</b>만 남기는 방법입니다.</li>
-        <li><b>텍스트 앵커 경유</b>: 각 입력을 100개 개념의 설명 문장과 얼마나 가까운지의 분포로 바꿔서 비교합니다.
+        <li><b>텍스트 앵커 경유</b>: 각 입력을 12개 개념의 설명 문장과 얼마나 가까운지의 분포로 바꿔서 비교합니다.
           이 모델은 <b>사진↔글, 소리↔글</b> 정렬이 특히 강하므로, 글을 다리로 삼으면 <b>사진↔소리</b> 연결도 또렷해집니다.</li>
       </ul>
     </details>
@@ -215,6 +210,6 @@
       · 사진: Open Images (CC BY 2.0, 촬영자 표기) · 소리: ESC-50 (CC BY-NC 3.0), FSD50K (CC0·CC BY) · <a href="CREDITS.md">출처 보기</a></p>
   </section>
 
-  <script type="module" src="js/app.js?v100"></script>
+  <script type="module" src="js/app.js?v12"></script>
 </body>
 </html>
