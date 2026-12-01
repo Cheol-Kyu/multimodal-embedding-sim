@@ -4,6 +4,7 @@
 // - 3D: PCA 3성분으로 펼친 공통 공간을 캔버스에 그리고 끌어서 회전
 
 const TEXT_PREFIX = "task: classification | query: ";
+const PALETTE10 = ["#e6194b", "#3cb44b", "#f58231", "#4363d8", "#911eb4", "#0fa5a5", "#d4a106", "#f032e6", "#7a5c2e", "#808000"];
 const GROUP_COLOR = { animal: "#d97706", nature: "#0284c7", human: "#db2777", home: "#7c3aed", city: "#16a34a", user: "#64748b" };
 
 // ─────────────────────────────────────────────
@@ -110,7 +111,7 @@ function buildGroupSel() {
       box.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
       const sel = items.find((x) => x.id === selectedId);
       if (sel && !isVisible(sel)) selectedId = null;
-      buildSingle(); view.fit = true; renderAll();
+      buildSingle(); buildLegend(); view.fit = true; renderAll();
     });
     box.append(b);
   }
@@ -118,9 +119,16 @@ function buildGroupSel() {
     modOn[cb.dataset.mod] = cb.checked; view.fit = true; renderAll();
   }));
 }
+// 전체 보기: 묶음(5개) 색 / 묶음 하나 보기: 개념(10개)마다 다른 색
+function colorOf(it) {
+  if (it.user) return GROUP_COLOR.user;
+  if (group === "all") return GROUP_COLOR[it.group];
+  return PALETTE10[visibleConcepts().findIndex((c) => c.key === it.concept) % 10];
+}
 function buildLegend() {
   const L = $("#groupLegend"); L.innerHTML = "";
-  for (const [k, v] of Object.entries(preset.groups)) L.append(el("span", {}, el("i", { style: `background:${GROUP_COLOR[k]}` }), v));
+  if (group === "all") for (const [k, v] of Object.entries(preset.groups)) L.append(el("span", {}, el("i", { style: `background:${GROUP_COLOR[k]}` }), v));
+  else visibleConcepts().forEach((c, i) => L.append(el("span", {}, el("i", { style: `background:${PALETTE10[i % 10]}` }), c.ko)));
   L.append(el("span", {}, el("i", { style: `background:${GROUP_COLOR.user}` }), "직접 넣은 입력"));
 }
 const isVisible = (it) => modOn[it.mod] && (it.user || group === "all" || it.group === group);
@@ -271,7 +279,7 @@ function draw() {
     const r = (on ? 7.5 : many ? 4.5 : 6) * p[3];
     ctx.globalAlpha = sel && !on ? 0.3 : 0.95;
     shape(it.mod, p[0], p[1], r);
-    ctx.fillStyle = GROUP_COLOR[it.user ? "user" : it.group]; ctx.fill();
+    ctx.fillStyle = colorOf(it); ctx.fill();
     ctx.lineWidth = it.id === selectedId ? 2.5 : 1; ctx.strokeStyle = it.id === selectedId ? ink : card; ctx.stroke();
   }
   ctx.globalAlpha = 1;
@@ -453,16 +461,18 @@ function renderMatrix() {
     T.append(tr);
   });
   // 점수: 행→열, 열→행 1순위 적중
-  let hitR = 0, hitC = 0;
-  M.forEach((row, i) => { if (row.indexOf(Math.max(...row)) === i) hitR++; });
-  cs.forEach((_, j) => { const col = M.map((r) => r[j]); if (col.indexOf(Math.max(...col)) === j) hitC++; });
+  let hitR = 0, hitC = 0, top5 = 0;
+  const rank = (arr, i) => arr.filter((v) => v > arr[i]).length; // 0 = 1순위
+  M.forEach((row, i) => { const r = rank(row, i); if (r === 0) hitR++; if (r < 5) top5++; });
+  cs.forEach((_, j) => { const col = M.map((r) => r[j]); if (rank(col, j) === 0) hitC++; });
   const diag = M.map((r, i) => r[i]), off = [];
   M.forEach((r, i) => r.forEach((v, j) => { if (i !== j) off.push(v); }));
   const n = cs.length;
   const sl = $("#scoreLine"); sl.innerHTML = "";
   sl.append(`${MOD[ma].name}→${MOD[mb].name} 1순위 적중 `, el("b", {}, `${hitR}/${n}`),
     ` · ${MOD[mb].name}→${MOD[ma].name} `, el("b", {}, `${hitC}/${n}`),
-    ` (무작위로 고르면 약 ${Math.round(100 / n)}%) · 같은 개념 평균 `, el("b", {}, fmt(avg(diag))),
+    ` (무작위로 고르면 약 ${Math.round(100 / n)}%)`,
+    n > 5 ? ` · 5순위 안에 들어온 비율 ` : "", n > 5 ? el("b", {}, `${top5}/${n}`) : "", ` · 같은 개념 평균 `, el("b", {}, fmt(avg(diag))),
     " vs 다른 개념 평균 ", el("b", { style: "color:var(--muted)" }, fmt(avg(off))), ` · 보기: ${modeName()}`);
 }
 
