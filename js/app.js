@@ -218,8 +218,10 @@ function layout() {
     const all = pts.concat(ap);
     if (!all.length) return;
     const mu = [0, 1, 2].map((d) => all.reduce((p, q) => p + q[d], 0) / all.length);
-    const m = Math.max(1e-6, ...all.map((p) => Math.hypot(p[0] - mu[0], p[1] - mu[1], p[2] - mu[2])));
-    const f = (p) => p.map((x, d) => (x - mu[d]) / m);
+    const r = all.map((p) => Math.hypot(p[0] - mu[0], p[1] - mu[1], p[2] - mu[2])).sort((x, y) => x - y);
+    const m = Math.max(1e-6, r[Math.floor(r.length * 0.85)] || r[r.length - 1]);
+    const squash = (x) => (Math.abs(x) <= 1 ? x : Math.sign(x) * (1 + Math.tanh(Math.abs(x) - 1) * 0.4));
+    const f = (p) => p.map((x, d) => squash((x - mu[d]) / m));
     vis.forEach((it, i) => view.pos.set(it.id, f(pts[i])));
     anchors.forEach((a) => { if (vc.has(a.key)) view.anchorPos.set(a.key, f(a.pos)); });
     return;
@@ -295,6 +297,7 @@ function draw() {
     focus.add(sel.id);
     if (sel.concept) vis.filter((o) => o.concept === sel.concept).forEach((o) => focus.add(o.id));
     for (const mod of ["img", "aud", "txt"]) {
+      if (mod === sel.mod) continue; // 다른 모달리티와의 연결만 보여 준다
       const nn = nearestIn(sel, mod, vis);
       if (nn) { links.push({ o: nn.o, s: nn.s, mod }); focus.add(nn.o.id); }
     }
