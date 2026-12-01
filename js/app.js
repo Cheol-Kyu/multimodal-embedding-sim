@@ -38,7 +38,14 @@ const normalize = (v) => { const n = Math.hypot(...v) || 1; return Float32Array.
 const qs = new URLSearchParams(location.search);
 const workerQS = new URLSearchParams();
 for (const k of ["tjs", "host"]) if (qs.get(k)) workerQS.set(k, qs.get(k));
-const worker = new Worker("js/worker.js?" + workerQS.toString(), { type: "module" });
+for (const k of ["ort"]) if (qs.get(k)) workerQS.set(k, qs.get(k));
+let worker = makeWorker();
+function makeWorker() {
+  const w = new Worker("js/worker.js?" + workerQS.toString(), { type: "module" });
+  w.onmessage = onWorkerMessage;
+  return w;
+}
+let forceWasm = qs.get("device") === "wasm";
 
 let ready = false;
 let audioReady = false;
@@ -47,7 +54,7 @@ const pending = new Map();
 let means = null;
 
 const progressFiles = new Map();
-worker.onmessage = (ev) => {
+function onWorkerMessage(ev) {
   const m = ev.data;
   if (m.type === "progress") {
     if (m.total) progressFiles.set(m.file, { loaded: m.loaded, total: m.total });
@@ -66,7 +73,14 @@ worker.onmessage = (ev) => {
       const p = pending.get(m.id); pending.delete(m.id); updateQueue(); p.reject(new Error(m.msg));
     } else setStatus("오류: " + m.msg, "err");
   } else if (m.type === "log") console.log(m.msg);
-};
+  else if (m.type === "fallback") {
+    // WebGPU 실패 → 워커를 새로 만들고 WASM(CPU)으로 다시 불러오기 (파일은 브라우저 캐시에서 재사용)
+    console.warn("WebGPU 실패, WASM으로 전환:", m.msg);
+    worker.terminate(); worker = makeWorker(); forceWasm = true;
+    setStatus("이 기기의 GPU에서 실행할 수 없어 CPU(WASM) 모드로 다시 준비합니다…");
+    startLoad();
+  }
+}
 
 function embedRaw(kind, payload) {
   const id = ++reqId;
@@ -92,7 +106,8 @@ function updateSize() {
 }
 $("#optAudio").addEventListener("change", updateSize);
 
-$("#btnLoad").addEventListener("click", async () => {
+$("#btnLoad").addEventListener("click", () => startLoad());
+async function startLoad() {
   if (!means) means = await (await fetch("data/means.json")).json();
   const withAudio = $("#optAudio").checked || audioReady;
   $("#btnLoad").disabled = true;
@@ -101,10 +116,10 @@ $("#btnLoad").addEventListener("click", async () => {
   setStatus("모델을 내려받고 이 기기에서 초기화하는 중입니다… (처음에는 몇 분 걸릴 수 있어요)");
   worker.postMessage({
     type: "load", withAudio,
-    devicePref: $("#optWasm").checked ? "wasm" : "auto",
+    devicePref: $("#optWasm").checked || forceWasm ? "wasm" : "auto",
     imageBudget: 70, // 이미지 1장 = 최대 70토큰 (저사양 기기용 최소 예산)
   });
-});
+}
 
 const anchorVecs = []; // 결과 생성용 설명 문장 벡터 (간극 보정 적용)
 async function onLoaded(m) {
