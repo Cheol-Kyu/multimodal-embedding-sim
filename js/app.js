@@ -4,9 +4,11 @@
 // - 3D: PCA 3성분으로 펼친 공통 공간을 캔버스에 그리고 끌어서 회전
 
 const TEXT_PREFIX = "task: classification | query: ";
-const VERSION = "v21"; // 배포마다 바꾸면 브라우저·GitHub Pages 캐시를 건너뜀
+const VERSION = "v100"; // 배포마다 바꾸면 브라우저·GitHub Pages 캐시를 건너뜀
 const PALETTE10 = ["#e6194b", "#3cb44b", "#f58231", "#4363d8", "#911eb4", "#0fa5a5", "#d4a106", "#f032e6", "#7a5c2e", "#808000"];
-const GROUP_COLOR = { animal: "#d97706", nature: "#0284c7", human: "#db2777", home: "#7c3aed", city: "#16a34a", user: "#64748b" };
+const GROUP_COLOR = { animal: "#d97706", nature: "#0284c7", human: "#db2777", home: "#7c3aed", city: "#16a34a", music: "#0f766e", user: "#64748b" };
+// 묶음 하나를 볼 때 개념별 색: 10개까지는 고정 팔레트, 그 이상은 색상환을 고르게 나눔
+const conceptColor = (i, n) => (n <= 10 ? PALETTE10[i] : `hsl(${Math.round((i * 360) / n)}, 68%, 46%)`);
 
 // ─────────────────────────────────────────────
 // 0. 도구
@@ -124,12 +126,13 @@ function buildGroupSel() {
 function colorOf(it) {
   if (it.user) return GROUP_COLOR.user;
   if (group === "all") return GROUP_COLOR[it.group];
-  return PALETTE10[visibleConcepts().findIndex((c) => c.key === it.concept) % 10];
+  const vc = visibleConcepts();
+  return conceptColor(vc.findIndex((c) => c.key === it.concept), vc.length);
 }
 function buildLegend() {
   const L = $("#groupLegend"); L.innerHTML = "";
   if (group === "all") for (const [k, v] of Object.entries(preset.groups)) L.append(el("span", {}, el("i", { style: `background:${GROUP_COLOR[k]}` }), v));
-  else visibleConcepts().forEach((c, i) => L.append(el("span", {}, el("i", { style: `background:${PALETTE10[i % 10]}` }), c.ko)));
+  else { const vc = visibleConcepts(); vc.forEach((c, i) => L.append(el("span", {}, el("i", { style: `background:${conceptColor(i, vc.length)}` }), c.ko))); }
   L.append(el("span", {}, el("i", { style: `background:${GROUP_COLOR.user}` }), "직접 넣은 입력"));
 }
 const isVisible = (it) => modOn[it.mod] && (it.user || group === "all" || it.group === group);
@@ -281,12 +284,26 @@ function draw() {
 
   // 개념 지도: 개념 이름(앵커 위치)을 옅게 표시
   if (mapMode === "concept" && view.anchorPos) {
-    ctx.font = "bold 12px 'Noto Sans KR', sans-serif"; ctx.textAlign = "center"; ctx.lineWidth = 3;
-    for (const [k, p3] of view.anchorPos) {
-      const c = conceptByKey[k], P = project(p3);
-      ctx.globalAlpha = 0.55; ctx.strokeStyle = card; ctx.strokeText(c.ko, P[0], P[1] - 12);
-      ctx.fillStyle = group === "all" ? GROUP_COLOR[c.group] : PALETTE10[visibleConcepts().findIndex((x) => x.key === k) % 10];
-      ctx.fillText(c.ko, P[0], P[1] - 12);
+    ctx.textAlign = "center"; ctx.lineWidth = 3;
+    const vc = visibleConcepts();
+    if (vc.length > 30) {
+      // 개념이 많을 때: 개념 이름 대신 묶음 이름을 묶음 중심에 크게
+      ctx.font = "bold 14px 'Noto Sans KR', sans-serif";
+      for (const [g, name] of Object.entries(preset.groups)) {
+        const ps = [...view.anchorPos].filter(([k]) => conceptByKey[k].group === g).map(([, p]) => p);
+        if (!ps.length) continue;
+        const P = project([0, 1, 2].map((d) => ps.reduce((a, p) => a + p[d], 0) / ps.length));
+        ctx.globalAlpha = 0.8; ctx.strokeStyle = card; ctx.strokeText(name, P[0], P[1]);
+        ctx.fillStyle = GROUP_COLOR[g]; ctx.fillText(name, P[0], P[1]);
+      }
+    } else {
+      ctx.font = "bold 12px 'Noto Sans KR', sans-serif";
+      for (const [k, p3] of view.anchorPos) {
+        const c = conceptByKey[k], P = project(p3);
+        ctx.globalAlpha = 0.55; ctx.strokeStyle = card; ctx.strokeText(c.ko, P[0], P[1] - 12);
+        ctx.fillStyle = group === "all" ? GROUP_COLOR[c.group] : conceptColor(vc.findIndex((x) => x.key === k), vc.length);
+        ctx.fillText(c.ko, P[0], P[1] - 12);
+      }
     }
     ctx.globalAlpha = 1;
   }
@@ -431,6 +448,12 @@ function renderResult() {
   const c = it.concept && conceptByKey[it.concept];
   if (c?.proxy && it.mod === "img") box.append(el("div", { class: "proxy" }, `소리를 사진으로 직접 찍을 수 없어 ‘${c.proxy}’ 사진으로 대신했어요`));
   if (c && it.mod === "img") box.append(el("div", { class: "credit" }, "사진: ", el("a", { href: c.image.url, target: "_blank", rel: "noopener" }, c.image.author || "Open Images"), " · CC BY 2.0"));
+  if (c && it.mod === "aud") {
+    const au = c.audio;
+    box.append(el("div", { class: "credit" }, "소리: ", au.source === "FSD50K"
+      ? el("a", { href: `https://freesound.org/s/${au.freesound}/`, target: "_blank", rel: "noopener" }, `${au.uploader} (FSD50K)`)
+      : "ESC-50", au.source === "FSD50K" ? (au.license.includes("zero") ? " · CC0" : " · CC BY") : " · CC BY-NC 3.0"));
+  }
 
   const near = {};
   for (const mod of ["img", "aud", "txt"]) if (mod !== it.mod) { const n = nearestIn(it, mod, pool); if (n) near[mod] = n; }
@@ -498,6 +521,29 @@ function renderMatrix() {
   const flat = M.flat(); const lo = Math.min(...flat), hi = Math.max(...flat);
   const dense = cs.length > 20;
   T.className = "matrix" + (dense ? " dense" : "");
+  const MC = $("#matrixCanvas");
+  if (cs.length > 40) {
+    // 개념이 많으면 표 대신 캔버스로 그린다 (저사양 기기에서 수천 개의 칸을 만들지 않도록)
+    T.hidden = true; MC.hidden = false;
+    const cell = Math.max(3, Math.min(8, Math.floor((MC.parentElement.clientWidth - 10) / cs.length)));
+    const W = cell * cs.length, dpr = Math.min(window.devicePixelRatio || 1, 2);
+    MC.width = W * dpr; MC.height = W * dpr; MC.style.width = W + "px"; MC.style.height = W + "px";
+    const g = MC.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const heat = cssVar("--heat"), ink = cssVar("--ink");
+    M.forEach((row, i) => row.forEach((v, j) => {
+      g.fillStyle = `rgba(${heat}, ${(0.05 + 0.92 * (v - lo) / (hi - lo || 1)).toFixed(3)})`; g.fillRect(j * cell, i * cell, cell, cell);
+    }));
+    // 묶음 경계선
+    g.strokeStyle = ink; g.globalAlpha = 0.35; g.lineWidth = 1;
+    cs.forEach((c, i) => { if (i && c.group !== cs[i - 1].group) { g.beginPath(); g.moveTo(0, i * cell); g.lineTo(W, i * cell); g.moveTo(i * cell, 0); g.lineTo(i * cell, W); g.stroke(); } });
+    g.globalAlpha = 1;
+    MC.onmousemove = (e) => {
+      const r = MC.getBoundingClientRect(), i = Math.floor((e.clientY - r.top) / cell), j = Math.floor((e.clientX - r.left) / cell);
+      if (M[i] && M[i][j] != null) MC.title = `${MOD[ma].name} ${cs[i].ko} ↔ ${MOD[mb].name} ${cs[j].ko}: ${M[i][j].toFixed(3)}`;
+    };
+    MC.onclick = (e) => { const r = MC.getBoundingClientRect(), i = Math.floor((e.clientY - r.top) / cell); if (A[i]) select(A[i].id); };
+  } else { T.hidden = false; MC.hidden = true; }
+  if (cs.length > 40) { scoreLine(M, cs, ma, mb); return; }
   const head = el("tr", {}, el("th", { class: "small muted" }, `${MOD[ma].icon}↓ ${MOD[mb].icon}→`));
   for (const c of cs) head.append(el("th", { class: "colh m-" + mb }, c.ko));
   T.append(head);
@@ -515,6 +561,9 @@ function renderMatrix() {
     });
     T.append(tr);
   });
+  scoreLine(M, cs, ma, mb);
+}
+function scoreLine(M, cs, ma, mb) {
   // 점수: 행→열, 열→행 1순위 적중
   let hitR = 0, hitC = 0, top5 = 0;
   const rank = (arr, i) => arr.filter((v) => v > arr[i]).length; // 0 = 1순위
