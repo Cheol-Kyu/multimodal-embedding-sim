@@ -4,6 +4,7 @@
 // - 3D: PCA 3성분으로 펼친 공통 공간을 캔버스에 그리고 끌어서 회전
 
 const TEXT_PREFIX = "task: classification | query: ";
+const VERSION = "v20"; // 배포마다 바꾸면 브라우저·GitHub Pages 캐시를 건너뜀
 const PALETTE10 = ["#e6194b", "#3cb44b", "#f58231", "#4363d8", "#911eb4", "#0fa5a5", "#d4a106", "#f032e6", "#7a5c2e", "#808000"];
 const GROUP_COLOR = { animal: "#d97706", nature: "#0284c7", human: "#db2777", home: "#7c3aed", city: "#16a34a", user: "#64748b" };
 
@@ -63,8 +64,8 @@ function decodeVectors(p) {
 
 async function init() {
   [preset, means] = await Promise.all([
-    fetch("data/preset.json").then((r) => r.json()),
-    fetch("data/means.json").then((r) => r.json()),
+    fetch("data/preset.json?" + VERSION).then((r) => r.json()),
+    fetch("data/means.json?" + VERSION).then((r) => r.json()),
   ]);
   const V = decodeVectors(preset);
   concepts = preset.concepts;
@@ -526,7 +527,7 @@ function drawStrip(sel, vec) {
 // 11. 모델(워커) — 직접 입력용
 // ─────────────────────────────────────────────
 const qs = new URLSearchParams(location.search);
-const workerQS = new URLSearchParams();
+const workerQS = new URLSearchParams({ v: VERSION });
 for (const k of ["tjs", "host", "ort"]) if (qs.get(k)) workerQS.set(k, qs.get(k));
 let forceWasm = qs.get("device") === "wasm";
 let ready = false, audioReady = false, reqId = 0;
