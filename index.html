@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>공통 임베딩 공간 시뮬레이터</title>
-  <meta name="description" content="단일 모달 AI와 멀티모달 AI를 비교하고, 이미지·소리·텍스트 150개가 하나의 3차원 공통 임베딩 공간에서 어떻게 만나는지 브라우저 안에서 직접 실험하는 학습용 시뮬레이션" />
+  <meta name="description" content="단일 모달 AI와 멀티모달 AI를 비교하고, 이미지·소리·텍스트 60개가 하나의 3차원 공통 임베딩 공간에서 어떻게 만나는지 브라우저 안에서 직접 실험하는 학습용 시뮬레이션" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;900&display=swap" rel="stylesheet" />
@@ -38,7 +38,7 @@
       <div class="bar"><div class="fill" id="progressFill"></div></div>
       <div class="small muted" id="progressText">준비 중…</div>
     </div>
-    <div class="status small" id="statusLine">모델 없이도 아래의 샘플 150개(이미지 50 · 소리 50 · 텍스트 50)로 바로 실험할 수 있습니다. 직접 만든 입력을 넣을 때만 모델을 내려받으세요.</div>
+    <div class="status small" id="statusLine">모델 없이도 아래의 샘플 60개(이미지 20 · 소리 20 · 텍스트 20)로 바로 실험할 수 있습니다. 직접 만든 입력을 넣을 때만 모델을 내려받으세요.</div>
   </section>
 
   <main class="grid">
@@ -60,7 +60,7 @@
         <div class="arrow">▼</div>
         <div class="flow-box">
           <div class="flow-title">이미지 정보 처리</div>
-          <p class="small muted">사진 50장 중 <b>다른 사진들</b>과만 비교할 수 있어요.</p>
+          <p class="small muted">사진 20장 중 <b>다른 사진들</b>과만 비교할 수 있어요.</p>
           <div id="singleRank" class="ranklist small"></div>
         </div>
         <div class="arrow">▼</div>
@@ -186,7 +186,7 @@
           모든 이미지는 이미지끼리, 모든 텍스트는 텍스트끼리 조금씩 한쪽으로 몰려 있습니다. 그래서 숫자 차이가 작게 보입니다.</li>
         <li><b>간극 보정</b>: 모달리티마다 '평균 위치'를 미리 구해 두고(<code>data/means.json</code>) 빼 준 뒤 비교합니다.
           모달리티 자체의 흔적을 지우고 <b>의미</b>만 남기는 방법입니다.</li>
-        <li><b>텍스트 앵커 경유</b>: 각 입력을 50개 개념의 설명 문장과 얼마나 가까운지의 분포로 바꿔서 비교합니다.
+        <li><b>텍스트 앵커 경유</b>: 각 입력을 20개 개념의 설명 문장과 얼마나 가까운지의 분포로 바꿔서 비교합니다.
           이 모델은 <b>사진↔글, 소리↔글</b> 정렬이 특히 강하므로, 글을 다리로 삼으면 <b>사진↔소리</b> 연결도 또렷해집니다.</li>
       </ul>
     </details>

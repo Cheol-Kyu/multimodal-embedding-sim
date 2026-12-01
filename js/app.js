@@ -1,5 +1,5 @@
 // 공통 임베딩 공간 시뮬레이터 v2
-// - 프리셋: 샘플 150개(이미지·소리·텍스트 각 50)의 임베딩을 같은 모델(q4)로 미리 계산해 두어 모델 없이 바로 실험
+// - 프리셋: 샘플 60개(이미지·소리·텍스트 각 20)의 임베딩을 같은 모델(q4)로 미리 계산해 두어 모델 없이 바로 실험
 // - 선택: 모델을 불러오면 내 사진·소리·글을 이 기기에서 직접 임베딩
 // - 3D: PCA 3성분으로 펼친 공통 공간을 캔버스에 그리고 끌어서 회전
 
@@ -37,7 +37,7 @@ const avg = (x) => x.reduce((p, q) => p + q, 0) / (x.length || 1);
 let preset = null, means = null;
 let concepts = [];            // [{key, ko, group, text, desc, proxy, image, audio}]
 const conceptByKey = {};
-let anchors = [];             // 결과 생성용 설명 문장 50개 {key, ko, desc, c}
+let anchors = [];             // 결과 생성용 설명 문장 {key, ko, desc, c}
 const items = [];             // 공간의 점 {id, key, mod, concept, group, label, thumb, audioUrl, text, raw, c, user}
 let selectedId = null;
 let group = "all";
@@ -198,8 +198,11 @@ function layout() {
   view.pos.clear();
   if (vis.length < 2) { vis.forEach((it) => view.pos.set(it.id, [0, 0, 0])); return; }
   const P = pca(vis.map(vecFor), 3);
-  let m = 1e-9; for (const p of P) for (const x of p) m = Math.max(m, Math.abs(x));
-  vis.forEach((it, i) => view.pos.set(it.id, P[i].map((x) => x / m)));
+  // 멀리 떨어진 몇 점 때문에 나머지가 가운데로 뭉치지 않도록 85% 지점 거리로 크기를 맞추고 바깥은 살짝 눌러 둔다
+  const r = P.map((p) => Math.hypot(...p)).sort((x, y) => x - y);
+  const m = r[Math.floor(r.length * 0.85)] || r[r.length - 1] || 1;
+  const squash = (x) => (Math.abs(x) <= 1 ? x : Math.sign(x) * (1 + Math.tanh(Math.abs(x) - 1) * 0.4));
+  vis.forEach((it, i) => view.pos.set(it.id, P[i].map((x) => squash(x / m))));
 }
 
 function resizeCanvas() {
@@ -366,7 +369,7 @@ function renderResult() {
   const ranked = anchors.map((a) => ({ a, s: dot(it.c, a.c) })).sort((x, y) => y.s - x.s);
   const top = ranked[0], margin = top.s - ranked[1].s;
   const sure = margin > 0.03 ? "" : " (다른 후보와 점수 차이가 작아 확신이 낮아요)";
-  const pool = items.filter((o) => o.id !== it.id && !o.user); // 샘플 150개 전체에서 검색
+  const pool = items.filter((o) => o.id !== it.id && !o.user); // 프리셋 샘플 전체에서 검색
 
   const head = el("div", { class: "nn" });
   if (it.thumb) head.append(el("img", { src: it.thumb, alt: "" }));
@@ -385,10 +388,10 @@ function renderResult() {
   if (near.txt) parts.push(`글 중에서는 ${near.txt.o.label}`);
   box.append(el("div", { class: "gen" },
     `이 ${MOD[it.mod].name}는 공통 임베딩 공간에서 「${top.a.ko}」에 가장 가깝습니다${sure}. ${top.a.desc}`,
-    parts.length ? ` 샘플 150개 가운데 ${parts.join(", ")}과(와) 가장 가깝습니다.` : ""));
+    parts.length ? ` 샘플 ${items.filter((o) => !o.user).length}개 가운데 ${parts.join(", ")}과(와) 가장 가깝습니다.` : ""));
 
   const grid = el("div", { class: "result-grid" });
-  const anch = el("div", { class: "anch" }, el("div", { class: "muted" }, "설명 문장 50개 중 가까운 순 (간극 보정)"));
+  const anch = el("div", { class: "anch" }, el("div", { class: "muted" }, `설명 문장 ${anchors.length}개 중 가까운 순 (간극 보정)`));
   const mx = Math.max(ranked[0].s, 0.01);
   for (const r of ranked.slice(0, 5)) anch.append(el("div", { class: "r" }, r.a.ko,
     el("div", { class: "minibar" }, el("i", { style: `width:${Math.max(0, (100 * r.s) / mx)}%` })), fmt(r.s)));
@@ -441,7 +444,7 @@ function renderMatrix() {
   const A = cs.map((c) => byKey[`${ma}:${c.key}`]), B = cs.map((c) => byKey[`${mb}:${c.key}`]);
   const M = A.map((a) => B.map((b) => sim(a, b)));
   const flat = M.flat(); const lo = Math.min(...flat), hi = Math.max(...flat);
-  const dense = cs.length > 15;
+  const dense = cs.length > 20;
   T.className = "matrix" + (dense ? " dense" : "");
   const head = el("tr", {}, el("th", { class: "small muted" }, `${MOD[ma].icon}↓ ${MOD[mb].icon}→`));
   for (const c of cs) head.append(el("th", { class: "colh m-" + mb }, c.ko));

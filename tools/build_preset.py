@@ -10,7 +10,8 @@
 선정 방법: 개념마다 후보 8개 중 '그 개념의 문장·설명'과 (간극 보정 후) 가장 가까운 사진·소리를 고른다.
 즉 샘플은 "모델이 잘 알아보는 대표 예시"로 큐레이션되어 있다. 무작위 후보 기준 점수도 함께 출력한다.
 
-사용법: python3 build_preset.py WORK ESC REPO
+사용법: python3 build_preset.py WORK ESC REPO [KEEP]
+  KEEP: 쉼표로 구분한 개념 키 목록 (주면 그 개념만 프리셋에 넣음)
 """
 import base64, json, shutil, sys, csv
 import numpy as np
@@ -22,6 +23,9 @@ D = json.load(open(f"{WORK}/c50.json"))
 cand = json.load(open(f"{WORK}/cand.json"))
 means = {k: np.array(v) for k, v in json.load(open(f"{REPO}/data/means.json")).items() if k in ("img", "aud", "txt")}
 C, G, PROXY = D["C"], D["G"], D["PROXY"]
+if len(sys.argv) > 4:
+    keep = sys.argv[4].split(",")
+    C = sorted([c for c in C if c[0] in keep], key=lambda c: [x[0] for x in D["C"]].index(c[0]))
 
 rot = {}
 for f in (f"{WORK}/vmeta.csv", f"{WORK}/tmeta.csv"):
@@ -99,13 +103,13 @@ def prof(v):
 I, A, T = stack(img), stack(aud), stack(txt)
 for name, f in (("간극 보정", lambda X: X), ("텍스트 앵커", lambda X: np.stack([prof(v) for v in X]))):
     i, a, t = f(I), f(A), f(T)
-    print(f"[선정 샘플·{name}] 텍스트→이미지 {acc(t,i)}/50 이미지→텍스트 {acc(i,t)}/50 텍스트→소리 {acc(t,a)}/50 소리→텍스트 {acc(a,t)}/50 이미지→소리 {acc(i,a)}/50 소리→이미지 {acc(a,i)}/50")
+    print(f"[선정 샘플·{name}] 텍스트→이미지 {acc(t,i)}/{len(C)} 이미지→텍스트 {acc(i,t)}/{len(C)} 텍스트→소리 {acc(t,a)}/{len(C)} 소리→텍스트 {acc(a,t)}/{len(C)} 이미지→소리 {acc(i,a)}/{len(C)} 소리→이미지 {acc(a,i)}/{len(C)}")
 # 무작위 후보 기준 (첫 번째 후보, 큐레이션 없음)
 I0 = np.stack([cen(E["img"][rand_img[k][0]["id"]], "img") for k, *_ in C])
 A0 = np.stack([cen(E["aud"][rand_aud[k][0]], "aud") for k, *_ in C])
-print(f"[무작위 후보·간극 보정] 텍스트→이미지 {acc(T,I0)}/50 텍스트→소리 {acc(T,A0)}/50 이미지→소리 {acc(I0,A0)}/50")
+print(f"[무작위 후보·간극 보정] 텍스트→이미지 {acc(T,I0)}/{len(C)} 텍스트→소리 {acc(T,A0)}/{len(C)} 이미지→소리 {acc(I0,A0)}/{len(C)}")
 pi, pa, pt = [np.stack([prof(v) for v in X]) for X in (I0, A0, T)]
-print(f"[무작위 후보·텍스트 앵커] 텍스트→이미지 {acc(pt,pi)}/50 텍스트→소리 {acc(pt,pa)}/50 이미지→소리 {acc(pi,pa)}/50")
+print(f"[무작위 후보·텍스트 앵커] 텍스트→이미지 {acc(pt,pi)}/{len(C)} 텍스트→소리 {acc(pt,pa)}/{len(C)} 이미지→소리 {acc(pi,pa)}/{len(C)}")
 
 # 출처 표
 with open(f"{REPO}/CREDITS.md", "w") as fo:
