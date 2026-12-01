@@ -200,3 +200,5 @@ code { font-size: .9em; background: var(--blue-soft); padding: 1px 4px; border-r
 .proxy { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 99px; background: var(--bg); border: 1px solid var(--line); }
 .credit { font-size: 11px; color: var(--muted); }
 .check-live { margin-top: 6px; }
+
+.map-mode { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0 8px; }

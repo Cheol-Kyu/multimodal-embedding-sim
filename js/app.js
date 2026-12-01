@@ -4,7 +4,7 @@
 // - 3D: PCA 3성분으로 펼친 공통 공간을 캔버스에 그리고 끌어서 회전
 
 const TEXT_PREFIX = "task: classification | query: ";
-const VERSION = "v20"; // 배포마다 바꾸면 브라우저·GitHub Pages 캐시를 건너뜀
+const VERSION = "v21"; // 배포마다 바꾸면 브라우저·GitHub Pages 캐시를 건너뜀
 const PALETTE10 = ["#e6194b", "#3cb44b", "#f58231", "#4363d8", "#911eb4", "#0fa5a5", "#d4a106", "#f032e6", "#7a5c2e", "#808000"];
 const GROUP_COLOR = { animal: "#d97706", nature: "#0284c7", human: "#db2777", home: "#7c3aed", city: "#16a34a", user: "#64748b" };
 
@@ -70,7 +70,7 @@ async function init() {
   const V = decodeVectors(preset);
   concepts = preset.concepts;
   for (const c of concepts) conceptByKey[c.key] = c;
-  anchors = concepts.map((c) => ({ key: c.key, ko: c.ko, desc: c.desc, group: c.group, c: center(V["anc:" + c.key], "txt") }));
+  anchors = concepts.map((c) => ({ key: c.key, ko: c.ko, desc: c.desc, group: c.group, pos: c.pos, c: center(V["anc:" + c.key], "txt") }));
   for (const c of concepts) {
     addPoint({ key: "img:" + c.key, mod: "img", concept: c.key, group: c.group, label: c.ko + " 사진", thumb: c.image.src, raw: V["img:" + c.key] });
     addPoint({ key: "aud:" + c.key, mod: "aud", concept: c.key, group: c.group, label: c.ko + " 소리", audioUrl: c.audio.src, raw: V["aud:" + c.key] });
@@ -194,9 +194,36 @@ const ctx = cv.getContext("2d");
 const view = { yaw: -0.6, pitch: 0.35, zoom: 1, spin: true, fit: true, pos: new Map(), W: 600, H: 460 };
 let proj = []; // 화면 좌표 캐시 (클릭 판정)
 
+// 개념 지도: 각 점을 '개념 설명 문장(앵커)들과 얼마나 가까운지'의 분포로 앵커 위치를 가중 평균한 곳에 놓는다.
+// 앵커 위치는 설명 문장끼리의 유사도로 미리 배치(t-SNE)해 두었다 → 관련 개념(예: 강아지·고양이)은 가까이,
+// 그리고 사진·소리·글이 같은 개념을 가리키면 같은 자리에 모인다. 모든 값은 모델의 유사도에서 나온다.
+function conceptMapPos(it) {
+  const tau = preset.mapTau || 0.03;
+  const s = anchors.map((a) => dot(it.c, a.c) / tau);
+  const mx = Math.max(...s);
+  const w = s.map((x) => Math.exp(x - mx)); const z = w.reduce((p, q) => p + q, 0);
+  const out = [0, 0, 0];
+  anchors.forEach((a, j) => { for (let d = 0; d < 3; d++) out[d] += (w[j] / z) * a.pos[d]; });
+  return out;
+}
+let mapMode = "concept";
 function layout() {
   const vis = visibleItems();
   view.pos.clear();
+  view.anchorPos = new Map();
+  if (mapMode === "concept") {
+    // 보이는 범위에 맞춰 가운데 정렬·확대 (묶음 하나만 보면 그 부분을 크게)
+    const vc = new Set(visibleConcepts().map((c) => c.key));
+    const pts = vis.map(conceptMapPos), ap = anchors.filter((a) => vc.has(a.key)).map((a) => a.pos);
+    const all = pts.concat(ap);
+    if (!all.length) return;
+    const mu = [0, 1, 2].map((d) => all.reduce((p, q) => p + q[d], 0) / all.length);
+    const m = Math.max(1e-6, ...all.map((p) => Math.hypot(p[0] - mu[0], p[1] - mu[1], p[2] - mu[2])));
+    const f = (p) => p.map((x, d) => (x - mu[d]) / m);
+    vis.forEach((it, i) => view.pos.set(it.id, f(pts[i])));
+    anchors.forEach((a) => { if (vc.has(a.key)) view.anchorPos.set(a.key, f(a.pos)); });
+    return;
+  }
   if (vis.length < 2) { vis.forEach((it) => view.pos.set(it.id, [0, 0, 0])); return; }
   const P = pca(vis.map(vecFor), 3);
   // 멀리 떨어진 몇 점 때문에 나머지가 가운데로 뭉치지 않도록 85% 지점 거리로 크기를 맞추고 바깥은 살짝 눌러 둔다
@@ -244,12 +271,23 @@ function draw() {
   }
   // 축
   ctx.lineWidth = 1; ctx.font = "11px 'Noto Sans KR', sans-serif"; ctx.textAlign = "center";
-  [[1.15, 0, 0, "의미 축 1"], [0, 1.15, 0, "의미 축 2"], [0, 0, 1.15, "의미 축 3"]].forEach(([x, y, z, t]) => {
+  (mapMode === "concept" ? [[1.15, 0, 0, ""], [0, 1.15, 0, ""], [0, 0, 1.15, ""]] : [[1.15, 0, 0, "의미 축 1"], [0, 1.15, 0, "의미 축 2"], [0, 0, 1.15, "의미 축 3"]]).forEach(([x, y, z, t]) => {
     const A = project([x, y, z]), B = project([-x, -y, -z]);
     ctx.strokeStyle = line; ctx.beginPath(); ctx.moveTo(B[0], B[1]); ctx.lineTo(A[0], A[1]); ctx.stroke();
     ctx.fillStyle = muted; ctx.fillText(t, A[0], A[1] - 4);
   });
 
+  // 개념 지도: 개념 이름(앵커 위치)을 옅게 표시
+  if (mapMode === "concept" && view.anchorPos) {
+    ctx.font = "bold 12px 'Noto Sans KR', sans-serif"; ctx.textAlign = "center"; ctx.lineWidth = 3;
+    for (const [k, p3] of view.anchorPos) {
+      const c = conceptByKey[k], P = project(p3);
+      ctx.globalAlpha = 0.55; ctx.strokeStyle = card; ctx.strokeText(c.ko, P[0], P[1] - 12);
+      ctx.fillStyle = group === "all" ? GROUP_COLOR[c.group] : PALETTE10[visibleConcepts().findIndex((x) => x.key === k) % 10];
+      ctx.fillText(c.ko, P[0], P[1] - 12);
+    }
+    ctx.globalAlpha = 1;
+  }
   const sel = vis.find((x) => x.id === selectedId);
   const focus = new Set();
   const links = [];
@@ -290,7 +328,7 @@ function draw() {
   // 라벨: 선택과 관련된 점·내 입력은 항상, 점이 적고 선택이 없으면 모두
   ctx.font = "11px 'Noto Sans KR', sans-serif"; ctx.lineWidth = 3;
   for (const { it, p } of proj) {
-    if (!(focus.has(it.id) || it.user || (!many && !sel))) continue;
+    if (!(focus.has(it.id) || it.user || (!many && !sel && mapMode !== "concept"))) continue;
     const t = shortLabel(it);
     const right = p[0] > view.W - 110;
     ctx.textAlign = right ? "right" : "left";
@@ -320,6 +358,16 @@ cv.addEventListener("pointermove", (e) => {
 cv.addEventListener("pointerup", (e) => { if (drag && drag.moved < 6) pick(e); drag = null; });
 cv.addEventListener("pointerleave", () => { $("#tip").hidden = true; });
 cv.addEventListener("wheel", (e) => { e.preventDefault(); view.zoom = Math.max(0.5, Math.min(4, view.zoom * (e.deltaY < 0 ? 1.1 : 0.9))); requestDraw(); }, { passive: false });
+document.querySelectorAll("#mapMode button").forEach((b) => b.addEventListener("click", () => {
+  mapMode = b.dataset.map;
+  document.querySelectorAll("#mapMode button").forEach((x) => x.classList.toggle("on", x === b));
+  $("#mapHelp").textContent = MAP_HELP[mapMode];
+  view.fit = true; renderAll();
+}));
+const MAP_HELP = {
+  concept: "개념 지도: 각 점을 '개념 설명 문장'들과 얼마나 가까운지에 따라 놓았습니다. 관련된 개념은 가까이, 같은 개념의 사진·소리·글은 한자리에 모입니다.",
+  pca: "PCA: 768차원 벡터를 가장 많이 퍼진 세 방향으로 그대로 잘라 본 그림입니다. 3차원으로 줄이면서 정보가 많이 사라져 군집이 흐릿하게 보입니다.",
+};
 $("#btnZoomIn").onclick = () => { view.zoom = Math.min(4, view.zoom * 1.25); requestDraw(); };
 $("#btnZoomOut").onclick = () => { view.zoom = Math.max(0.5, view.zoom / 1.25); requestDraw(); };
 $("#btnReset").onclick = () => { view.yaw = -0.6; view.pitch = 0.35; view.zoom = 1; requestDraw(); };

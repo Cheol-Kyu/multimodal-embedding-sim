@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;900&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/style.css?v20" />
+  <link rel="stylesheet" href="css/style.css?v21" />
 </head>
 <body>
   <header class="hero">
@@ -127,8 +127,15 @@
         <div class="space-head">
           <div>
             <h3 class="h-sm">공통 임베딩 공간 <span class="muted">(Common Embedding Space · 3D)</span></h3>
-            <p class="small muted">768차원 벡터를 3차원으로 펼쳐(PCA) 보여 줍니다. <b>끌어서 돌려 보세요.</b>
+            <p class="small muted">768차원 벡터를 3차원 그림으로 보여 줍니다. <b>끌어서 돌려 보세요.</b>
               의미가 비슷하면 모달리티가 달라도 가까이 놓입니다. 점을 누르면 같은 개념의 세 점과 가장 가까운 점들이 표시됩니다.</p>
+            <div class="map-mode">
+              <div class="seg" id="mapMode">
+                <button data-map="concept" class="on">개념 지도</button>
+                <button data-map="pca">PCA (단순 축소)</button>
+              </div>
+              <span class="small muted" id="mapHelp">개념 지도: 각 점을 '개념 설명 문장'들과 얼마나 가까운지에 따라 놓았습니다. 관련된 개념은 가까이, 같은 개념의 사진·소리·글은 한자리에 모입니다.</span>
+            </div>
           </div>
           <div class="legend small">
             <span><i class="shape circle"></i>이미지</span>
@@ -208,6 +215,6 @@
       · 사진: Open Images (CC BY 2.0, 촬영자 표기) · 소리: ESC-50 (CC BY-NC 3.0) · <a href="CREDITS.md">출처 보기</a></p>
   </section>
 
-  <script type="module" src="js/app.js?v20"></script>
+  <script type="module" src="js/app.js?v21"></script>
 </body>
 </html>
