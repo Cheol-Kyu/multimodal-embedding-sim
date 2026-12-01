@@ -353,7 +353,7 @@ const r0 = (a) => a[0];
 // ─────────────────────────────────────────────
 // 5. 유사도 계산 (세 가지 보기 방식)
 // ─────────────────────────────────────────────
-let simMode = "center";
+let simMode = "anchor";
 document.querySelectorAll("#simMode button").forEach((b) =>
   b.addEventListener("click", () => {
     simMode = b.dataset.mode;
@@ -465,7 +465,9 @@ function renderSpace() {
     const title = svg("title"); title.textContent = `${MOD[it.mod].name}: ${it.label}`; g.append(title);
     g.addEventListener("click", () => select(it.id));
     S.append(g);
-    const t = svg("text", { x: x + 12, y: y + 4, class: "lbl" }); t.textContent = shortLabel(it); S.append(t);
+    const right = x > W - 140; // 오른쪽 끝 점은 라벨을 왼쪽에 붙여 잘림 방지
+    const t = svg("text", { x: right ? x - 12 : x + 12, y: y + 4, class: "lbl", "text-anchor": right ? "end" : "start" });
+    t.textContent = shortLabel(it); S.append(t);
   }
 }
 const shortLabel = (it) => {
