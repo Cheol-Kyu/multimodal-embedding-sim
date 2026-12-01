@@ -1,7 +1,13 @@
-import { CONCEPTS, ANCHORS, TEXT_PREFIX } from "../data/concepts.js";
+// 공통 임베딩 공간 시뮬레이터 v2
+// - 프리셋: 샘플 150개(이미지·소리·텍스트 각 50)의 임베딩을 같은 모델(q4)로 미리 계산해 두어 모델 없이 바로 실험
+// - 선택: 모델을 불러오면 내 사진·소리·글을 이 기기에서 직접 임베딩
+// - 3D: PCA 3성분으로 펼친 공통 공간을 캔버스에 그리고 끌어서 회전
+
+const TEXT_PREFIX = "task: classification | query: ";
+const GROUP_COLOR = { animal: "#d97706", nature: "#0284c7", human: "#db2777", home: "#7c3aed", city: "#16a34a", user: "#64748b" };
 
 // ─────────────────────────────────────────────
-// 0. 기본 도구
+// 0. 도구
 // ─────────────────────────────────────────────
 const $ = (s) => document.querySelector(s);
 const el = (tag, attrs = {}, ...kids) => {
@@ -14,46 +20,512 @@ const el = (tag, attrs = {}, ...kids) => {
   for (const c of kids.flat()) if (c != null) n.append(c.nodeType ? c : document.createTextNode(c));
   return n;
 };
-const SVGNS = "http://www.w3.org/2000/svg";
-const svg = (tag, attrs = {}) => {
-  const n = document.createElementNS(SVGNS, tag);
-  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
-  return n;
-};
 const MOD = {
-  img: { name: "이미지", icon: "🖼️", josa: "는", color: "var(--img)" },
-  aud: { name: "소리", icon: "🔊", josa: "는", color: "var(--aud)" },
-  txt: { name: "텍스트", icon: "📝", josa: "는", color: "var(--txt)" },
+  img: { name: "이미지", icon: "🖼️", color: "#2f7de1" },
+  aud: { name: "소리", icon: "🔊", color: "#1aa36b" },
+  txt: { name: "텍스트", icon: "📝", color: "#e07a12" },
 };
-const conceptByKey = Object.fromEntries(CONCEPTS.map((c) => [c.key, c]));
 const fmt = (x) => (x < 0 ? "-" : "") + Math.abs(x).toFixed(2).replace(/^0/, "");
-
-// 벡터 연산
 const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
-const normalize = (v) => { const n = Math.hypot(...v) || 1; return Float32Array.from(v, (x) => x / n); };
+const normalize = (v) => { let n = 0; for (const x of v) n += x * x; n = Math.sqrt(n) || 1; return Float32Array.from(v, (x) => x / n); };
+const avg = (x) => x.reduce((p, q) => p + q, 0) / (x.length || 1);
 
 // ─────────────────────────────────────────────
-// 1. 워커(모델) 연결
+// 1. 상태
+// ─────────────────────────────────────────────
+let preset = null, means = null;
+let concepts = [];            // [{key, ko, group, text, desc, proxy, image, audio}]
+const conceptByKey = {};
+let anchors = [];             // 결과 생성용 설명 문장 50개 {key, ko, desc, c}
+const items = [];             // 공간의 점 {id, key, mod, concept, group, label, thumb, audioUrl, text, raw, c, user}
+let selectedId = null;
+let group = "all";
+const modOn = { img: true, aud: true, txt: true };
+let simMode = "anchor";
+let pair = "txt-img";
+
+// ─────────────────────────────────────────────
+// 2. 프리셋 불러오기 (모델 없이 바로 시작)
+// ─────────────────────────────────────────────
+function decodeVectors(p) {
+  // int8 양자화 + 벡터별 배율 → Float32
+  const bin = atob(p.vectors.data);
+  const bytes = new Int8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = (bin.charCodeAt(i) << 24) >> 24;
+  const out = {};
+  p.vectors.keys.forEach((k, j) => {
+    const s = p.vectors.scale[j];
+    out[k] = Float32Array.from(bytes.subarray(j * p.dim, (j + 1) * p.dim), (x) => x * s);
+  });
+  return out;
+}
+
+async function init() {
+  [preset, means] = await Promise.all([
+    fetch("data/preset.json").then((r) => r.json()),
+    fetch("data/means.json").then((r) => r.json()),
+  ]);
+  const V = decodeVectors(preset);
+  concepts = preset.concepts;
+  for (const c of concepts) conceptByKey[c.key] = c;
+  anchors = concepts.map((c) => ({ key: c.key, ko: c.ko, desc: c.desc, group: c.group, c: center(V["anc:" + c.key], "txt") }));
+  for (const c of concepts) {
+    addPoint({ key: "img:" + c.key, mod: "img", concept: c.key, group: c.group, label: c.ko + " 사진", thumb: c.image.src, raw: V["img:" + c.key] });
+    addPoint({ key: "aud:" + c.key, mod: "aud", concept: c.key, group: c.group, label: c.ko + " 소리", audioUrl: c.audio.src, raw: V["aud:" + c.key] });
+    addPoint({ key: "txt:" + c.key, mod: "txt", concept: c.key, group: c.group, label: `“${c.text}”`, text: c.text, raw: V["txt:" + c.key] });
+  }
+  $("#presetInfo").innerHTML = "";
+  $("#presetInfo").append(
+    `샘플 ${concepts.length}개 개념 × 3 모달리티 = ${items.length}개 점. `,
+    el("b", {}, `${preset.model} · ${preset.dtype} · 이미지 토큰 ${preset.imageBudget}`),
+    " 설정으로 미리 계산한 임베딩(약 " + Math.round(preset.vectors.data.length / 1024) + "KB)을 불러왔습니다. 모델을 받지 않아도 바로 탐색할 수 있어요.");
+  buildGroupSel(); buildSingle(); buildLegend();
+  selectedId = items.find((it) => it.key === "txt:dog")?.id ?? null;
+  renderAll();
+}
+
+function center(vec, mod) {
+  const m = means[mod];
+  const out = new Float32Array(vec.length);
+  for (let i = 0; i < vec.length; i++) out[i] = vec[i] - m[i];
+  return normalize(out);
+}
+function addPoint(p) {
+  const it = { id: "p" + items.length + "_" + Math.random().toString(36).slice(2, 6), user: false, ...p };
+  it.c = center(it.raw, it.mod);
+  items.push(it);
+  return it;
+}
+
+// ─────────────────────────────────────────────
+// 3. 묶음(프리셋) · 모달리티 필터
+// ─────────────────────────────────────────────
+function buildGroupSel() {
+  const box = $("#groupSel");
+  const opts = [["all", `전체 ${concepts.length}개`], ...Object.entries(preset.groups)];
+  for (const [k, v] of opts) {
+    const b = el("button", { "data-group": k, class: k === group ? "on" : "" }, v);
+    b.addEventListener("click", () => {
+      group = k;
+      box.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+      const sel = items.find((x) => x.id === selectedId);
+      if (sel && !isVisible(sel)) selectedId = null;
+      buildSingle(); view.fit = true; renderAll();
+    });
+    box.append(b);
+  }
+  document.querySelectorAll(".modtoggles input").forEach((cb) => cb.addEventListener("change", () => {
+    modOn[cb.dataset.mod] = cb.checked; view.fit = true; renderAll();
+  }));
+}
+function buildLegend() {
+  const L = $("#groupLegend"); L.innerHTML = "";
+  for (const [k, v] of Object.entries(preset.groups)) L.append(el("span", {}, el("i", { style: `background:${GROUP_COLOR[k]}` }), v));
+  L.append(el("span", {}, el("i", { style: `background:${GROUP_COLOR.user}` }), "직접 넣은 입력"));
+}
+const isVisible = (it) => modOn[it.mod] && (it.user || group === "all" || it.group === group);
+const visibleItems = () => items.filter(isVisible);
+const visibleConcepts = () => concepts.filter((c) => group === "all" || c.group === group);
+
+// ─────────────────────────────────────────────
+// 4. 유사도 (세 가지 보기)
+// ─────────────────────────────────────────────
+document.querySelectorAll("#simMode button").forEach((b) => b.addEventListener("click", () => {
+  simMode = b.dataset.mode;
+  document.querySelectorAll("#simMode button").forEach((x) => x.classList.toggle("on", x === b));
+  view.fit = true; renderAll();
+}));
+document.querySelectorAll("#pairSel button").forEach((b) => b.addEventListener("click", () => {
+  pair = b.dataset.pair;
+  document.querySelectorAll("#pairSel button").forEach((x) => x.classList.toggle("on", x === b));
+  renderMatrix();
+}));
+function anchorProfile(it) {
+  const s = anchors.map((a) => dot(it.c, a.c) / 0.05);
+  const mx = Math.max(...s);
+  return normalize(s.map((x) => Math.exp(x - mx)));
+}
+function vecFor(it) {
+  if (simMode === "raw") return it.raw;
+  if (simMode === "anchor") return (it._p ??= anchorProfile(it));
+  return it.c;
+}
+const sim = (a, b) => dot(vecFor(a), vecFor(b));
+const nearestIn = (it, mod, pool) => pool.filter((o) => o.mod === mod && o.id !== it.id)
+  .map((o) => ({ o, s: sim(it, o) })).sort((a, b) => b.s - a.s)[0];
+
+// ─────────────────────────────────────────────
+// 5. PCA 3성분
+// ─────────────────────────────────────────────
+function pca(vectors, k = 3) {
+  const n = vectors.length, d = vectors[0].length;
+  const mu = new Float64Array(d);
+  for (const v of vectors) for (let i = 0; i < d; i++) mu[i] += v[i] / n;
+  const X = vectors.map((v) => Float64Array.from(v, (x, i) => x - mu[i]));
+  const comps = [];
+  for (let c = 0; c < k; c++) {
+    let w = new Float64Array(d).map((_, i) => Math.sin(i * 12.9898 + c * 78.233));
+    for (let it = 0; it < 50; it++) {
+      const nw = new Float64Array(d);
+      for (const x of X) { let p = 0; for (let i = 0; i < d; i++) p += x[i] * w[i]; for (let i = 0; i < d; i++) nw[i] += p * x[i]; }
+      for (const q of comps) { let p = 0; for (let i = 0; i < d; i++) p += nw[i] * q[i]; for (let i = 0; i < d; i++) nw[i] -= p * q[i]; }
+      let nn = 0; for (const x of nw) nn += x * x; nn = Math.sqrt(nn) || 1; w = nw.map((x) => x / nn);
+    }
+    let s = 0; for (let i = 0; i < d; i++) s += w[i]; if (s < 0) w = w.map((x) => -x);
+    comps.push(w);
+  }
+  return X.map((x) => comps.map((q) => { let p = 0; for (let i = 0; i < d; i++) p += x[i] * q[i]; return p; }));
+}
+
+// ─────────────────────────────────────────────
+// 6. 3D 캔버스
+// ─────────────────────────────────────────────
+const cv = $("#space3d");
+const ctx = cv.getContext("2d");
+const view = { yaw: -0.6, pitch: 0.35, zoom: 1, spin: true, fit: true, pos: new Map(), W: 600, H: 460 };
+let proj = []; // 화면 좌표 캐시 (클릭 판정)
+
+function layout() {
+  const vis = visibleItems();
+  view.pos.clear();
+  if (vis.length < 2) { vis.forEach((it) => view.pos.set(it.id, [0, 0, 0])); return; }
+  const P = pca(vis.map(vecFor), 3);
+  let m = 1e-9; for (const p of P) for (const x of p) m = Math.max(m, Math.abs(x));
+  vis.forEach((it, i) => view.pos.set(it.id, P[i].map((x) => x / m)));
+}
+
+function resizeCanvas() {
+  const w = cv.parentElement.clientWidth;
+  const h = Math.round(Math.min(Math.max(w * 0.72, 320), 560));
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cv.width = w * dpr; cv.height = h * dpr; cv.style.height = h + "px";
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  view.W = w; view.H = h;
+}
+
+function project([x, y, z]) {
+  const cy = Math.cos(view.yaw), sy = Math.sin(view.yaw), cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
+  const x1 = cy * x + sy * z, z1 = -sy * x + cy * z;
+  const y2 = cp * y - sp * z1, z2 = sp * y + cp * z1;
+  const f = 3.2 / (3.2 - z2);
+  const s = Math.min(view.W, view.H) * 0.38 * view.zoom;
+  return [view.W / 2 + x1 * s * f, view.H / 2 - y2 * s * f, z2, f];
+}
+
+const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+function shape(mod, x, y, r) {
+  ctx.beginPath();
+  if (mod === "img") ctx.arc(x, y, r, 0, Math.PI * 2);
+  else if (mod === "aud") ctx.rect(x - r * 0.9, y - r * 0.9, r * 1.8, r * 1.8);
+  else { ctx.moveTo(x, y - r * 1.2); ctx.lineTo(x + r * 1.1, y + r * 0.85); ctx.lineTo(x - r * 1.1, y + r * 0.85); ctx.closePath(); }
+}
+
+function draw() {
+  const ink = cssVar("--ink"), muted = cssVar("--muted"), line = cssVar("--line"), card = cssVar("--card");
+  ctx.clearRect(0, 0, view.W, view.H);
+  const vis = visibleItems();
+  if (!vis.length) {
+    ctx.fillStyle = muted; ctx.font = "14px 'Noto Sans KR', sans-serif"; ctx.textAlign = "center";
+    ctx.fillText("표시할 점이 없어요. 위에서 묶음이나 모달리티를 골라 보세요.", view.W / 2, view.H / 2);
+    proj = []; return;
+  }
+  // 축
+  ctx.lineWidth = 1; ctx.font = "11px 'Noto Sans KR', sans-serif"; ctx.textAlign = "center";
+  [[1.15, 0, 0, "의미 축 1"], [0, 1.15, 0, "의미 축 2"], [0, 0, 1.15, "의미 축 3"]].forEach(([x, y, z, t]) => {
+    const A = project([x, y, z]), B = project([-x, -y, -z]);
+    ctx.strokeStyle = line; ctx.beginPath(); ctx.moveTo(B[0], B[1]); ctx.lineTo(A[0], A[1]); ctx.stroke();
+    ctx.fillStyle = muted; ctx.fillText(t, A[0], A[1] - 4);
+  });
+
+  const sel = vis.find((x) => x.id === selectedId);
+  const focus = new Set();
+  const links = [];
+  if (sel) {
+    focus.add(sel.id);
+    if (sel.concept) vis.filter((o) => o.concept === sel.concept).forEach((o) => focus.add(o.id));
+    for (const mod of ["img", "aud", "txt"]) {
+      const nn = nearestIn(sel, mod, vis);
+      if (nn) { links.push({ o: nn.o, s: nn.s, mod }); focus.add(nn.o.id); }
+    }
+  }
+  proj = vis.map((it) => ({ it, p: project(view.pos.get(it.id) || [0, 0, 0]) })).sort((a, b) => a.p[2] - b.p[2]);
+
+  // 선택한 점 → 각 모달리티에서 가장 가까운 점
+  if (sel) {
+    const ps = project(view.pos.get(sel.id));
+    for (const l of links) {
+      const q = project(view.pos.get(l.o.id));
+      ctx.setLineDash([5, 4]); ctx.lineWidth = 2; ctx.strokeStyle = MOD[l.mod].color;
+      ctx.beginPath(); ctx.moveTo(ps[0], ps[1]); ctx.lineTo(q[0], q[1]); ctx.stroke();
+      ctx.setLineDash([]); ctx.font = "bold 11px 'Noto Sans KR', sans-serif"; ctx.textAlign = "center";
+      const mx = (ps[0] + q[0]) / 2, my = (ps[1] + q[1]) / 2 - 4;
+      ctx.lineWidth = 3; ctx.strokeStyle = card; ctx.strokeText(fmt(l.s), mx, my);
+      ctx.fillStyle = MOD[l.mod].color; ctx.fillText(fmt(l.s), mx, my);
+    }
+  }
+  // 점 (멀리 있는 것부터)
+  const many = vis.length > 45;
+  for (const { it, p } of proj) {
+    const on = focus.has(it.id);
+    const r = (on ? 7.5 : many ? 4.5 : 6) * p[3];
+    ctx.globalAlpha = sel && !on ? 0.3 : 0.95;
+    shape(it.mod, p[0], p[1], r);
+    ctx.fillStyle = GROUP_COLOR[it.user ? "user" : it.group]; ctx.fill();
+    ctx.lineWidth = it.id === selectedId ? 2.5 : 1; ctx.strokeStyle = it.id === selectedId ? ink : card; ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  // 라벨: 선택과 관련된 점·내 입력은 항상, 점이 적고 선택이 없으면 모두
+  ctx.font = "11px 'Noto Sans KR', sans-serif"; ctx.lineWidth = 3;
+  for (const { it, p } of proj) {
+    if (!(focus.has(it.id) || it.user || (!many && !sel))) continue;
+    const t = shortLabel(it);
+    const right = p[0] > view.W - 110;
+    ctx.textAlign = right ? "right" : "left";
+    const x = p[0] + (right ? -10 : 10);
+    ctx.strokeStyle = card; ctx.strokeText(t, x, p[1] + 4);
+    ctx.fillStyle = ink; ctx.fillText(t, x, p[1] + 4);
+  }
+}
+
+const shortLabel = (it) => {
+  const icon = { img: "🖼", aud: "🔊", txt: "📝" }[it.mod];
+  if (it.user) return icon + " " + (it.text ? (it.text.length > 10 ? it.text.slice(0, 10) + "…" : it.text) : it.label);
+  return icon + " " + conceptByKey[it.concept].ko;
+};
+
+// 회전 · 확대 · 선택
+let drag = null;
+cv.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, y: e.clientY, moved: 0 }; cv.setPointerCapture(e.pointerId); view.spin = false; updateSpinBtn(); });
+cv.addEventListener("pointermove", (e) => {
+  if (drag) {
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    drag.moved += Math.abs(dx) + Math.abs(dy); drag.x = e.clientX; drag.y = e.clientY;
+    view.yaw += dx * 0.01; view.pitch = Math.max(-1.4, Math.min(1.4, view.pitch + dy * 0.01));
+    $("#tip").hidden = true; requestDraw();
+  } else hover(e);
+});
+cv.addEventListener("pointerup", (e) => { if (drag && drag.moved < 6) pick(e); drag = null; });
+cv.addEventListener("pointerleave", () => { $("#tip").hidden = true; });
+cv.addEventListener("wheel", (e) => { e.preventDefault(); view.zoom = Math.max(0.5, Math.min(4, view.zoom * (e.deltaY < 0 ? 1.1 : 0.9))); requestDraw(); }, { passive: false });
+$("#btnZoomIn").onclick = () => { view.zoom = Math.min(4, view.zoom * 1.25); requestDraw(); };
+$("#btnZoomOut").onclick = () => { view.zoom = Math.max(0.5, view.zoom / 1.25); requestDraw(); };
+$("#btnReset").onclick = () => { view.yaw = -0.6; view.pitch = 0.35; view.zoom = 1; requestDraw(); };
+$("#btnSpin").onclick = () => { view.spin = !view.spin; updateSpinBtn(); if (view.spin) requestAnimationFrame(tick); };
+function updateSpinBtn() { $("#btnSpin").textContent = view.spin ? "⟳ 회전 멈춤" : "⟳ 자동 회전"; }
+
+function hitTest(e) {
+  const r = cv.getBoundingClientRect();
+  const x = e.clientX - r.left, y = e.clientY - r.top;
+  let best = null, bd = 14 * 14;
+  for (const h of proj) { const d = (h.p[0] - x) ** 2 + (h.p[1] - y) ** 2; if (d <= bd) { bd = d; best = h; } }
+  return best;
+}
+function pick(e) { const h = hitTest(e); if (h) select(h.it.id); }
+function hover(e) {
+  const h = hitTest(e), tip = $("#tip");
+  if (!h) { tip.hidden = true; return; }
+  tip.innerHTML = "";
+  tip.append(`${MOD[h.it.mod].icon} ${h.it.label}`);
+  if (h.it.thumb) tip.append(el("img", { src: h.it.thumb, alt: "" }));
+  tip.style.left = Math.min(h.p[0] + 12, view.W - 150) + "px"; tip.style.top = h.p[1] + 12 + "px";
+  tip.hidden = false;
+}
+let drawPending = false;
+function requestDraw() { if (!drawPending) { drawPending = true; requestAnimationFrame(() => { drawPending = false; draw(); }); } }
+let lastT = 0, onScreen = true, spinning = false;
+function tick(t = 0) {
+  if (!view.spin || !onScreen) { spinning = false; return; }
+  spinning = true;
+  if (t - lastT > 40) { view.yaw += 0.006; draw(); lastT = t; } // 저사양 기기 배려: 약 25fps
+  requestAnimationFrame(tick);
+}
+function startSpin() { if (!spinning) requestAnimationFrame(tick); }
+// 화면에 보일 때만 회전 (배터리 절약)
+new IntersectionObserver((es) => { onScreen = es[0].isIntersecting; if (onScreen && view.spin) startSpin(); }).observe(cv);
+window.addEventListener("resize", () => { resizeCanvas(); requestDraw(); });
+
+function select(id) { selectedId = id; renderResult(); requestDraw(); }
+
+// ─────────────────────────────────────────────
+// 7. 결과 생성 (No-LLM: 검색 + 템플릿)
+// ─────────────────────────────────────────────
+function renderResult() {
+  const box = $("#resultBox"); box.innerHTML = "";
+  const it = items.find((x) => x.id === selectedId);
+  if (!it) { box.textContent = "공간 속 점을 하나 눌러 보세요."; return; }
+
+  const ranked = anchors.map((a) => ({ a, s: dot(it.c, a.c) })).sort((x, y) => y.s - x.s);
+  const top = ranked[0], margin = top.s - ranked[1].s;
+  const sure = margin > 0.03 ? "" : " (다른 후보와 점수 차이가 작아 확신이 낮아요)";
+  const pool = items.filter((o) => o.id !== it.id && !o.user); // 샘플 150개 전체에서 검색
+
+  const head = el("div", { class: "nn" });
+  if (it.thumb) head.append(el("img", { src: it.thumb, alt: "" }));
+  head.append(el("div", {}, el("b", {}, `${MOD[it.mod].icon} 선택한 입력: `), it.label));
+  if (it.audioUrl) { const b = el("button", { class: "chip" }, "▶ 듣기"); b.onclick = () => new Audio(it.audioUrl).play(); head.append(b); }
+  box.append(head);
+  const c = it.concept && conceptByKey[it.concept];
+  if (c?.proxy && it.mod === "img") box.append(el("div", { class: "proxy" }, `소리를 사진으로 직접 찍을 수 없어 ‘${c.proxy}’ 사진으로 대신했어요`));
+  if (c && it.mod === "img") box.append(el("div", { class: "credit" }, "사진: ", el("a", { href: c.image.url, target: "_blank", rel: "noopener" }, c.image.author || "Open Images"), " · CC BY 2.0"));
+
+  const near = {};
+  for (const mod of ["img", "aud", "txt"]) if (mod !== it.mod) { const n = nearestIn(it, mod, pool); if (n) near[mod] = n; }
+  const parts = [];
+  if (near.img) parts.push(`사진 중에서는 「${near.img.o.label}」`);
+  if (near.aud) parts.push(`소리 중에서는 「${near.aud.o.label}」`);
+  if (near.txt) parts.push(`글 중에서는 ${near.txt.o.label}`);
+  box.append(el("div", { class: "gen" },
+    `이 ${MOD[it.mod].name}는 공통 임베딩 공간에서 「${top.a.ko}」에 가장 가깝습니다${sure}. ${top.a.desc}`,
+    parts.length ? ` 샘플 150개 가운데 ${parts.join(", ")}과(와) 가장 가깝습니다.` : ""));
+
+  const grid = el("div", { class: "result-grid" });
+  const anch = el("div", { class: "anch" }, el("div", { class: "muted" }, "설명 문장 50개 중 가까운 순 (간극 보정)"));
+  const mx = Math.max(ranked[0].s, 0.01);
+  for (const r of ranked.slice(0, 5)) anch.append(el("div", { class: "r" }, r.a.ko,
+    el("div", { class: "minibar" }, el("i", { style: `width:${Math.max(0, (100 * r.s) / mx)}%` })), fmt(r.s)));
+  grid.append(anch);
+  const nnBox = el("div", {}, el("div", { class: "muted" }, `다른 모달리티에서 가장 가까운 것 (${modeName()})`));
+  for (const [mod, r] of Object.entries(near)) {
+    const row = el("div", { class: "nn" });
+    if (r.o.thumb) row.append(el("img", { src: r.o.thumb, alt: "" }));
+    const ok = it.concept && r.o.concept === it.concept ? " ✅" : "";
+    row.append(el("span", {}, `${MOD[mod].icon} ${r.o.label} · `, el("b", {}, fmt(r.s)), ok));
+    if (r.o.audioUrl) { const b = el("button", { class: "chip" }, "▶"); b.onclick = () => new Audio(r.o.audioUrl).play(); row.append(b); }
+    nnBox.append(row);
+  }
+  grid.append(nnBox);
+  box.append(grid);
+
+  // 프리셋 검증: 이 기기에서 같은 샘플을 직접 계산해 미리 계산된 값과 비교
+  if (!it.user) {
+    const btn = el("button", { class: "btn ghost small-btn" }, "🔬 이 기기에서 직접 계산해 프리셋과 비교");
+    const out = el("span", { class: "muted" }, ready ? "" : " (모델을 불러오면 사용할 수 있어요)");
+    btn.disabled = !ready || (it.mod === "aud" && !audioReady);
+    btn.onclick = async () => {
+      btn.disabled = true; out.textContent = " 계산 중…";
+      try {
+        const v = await embedRaw(it.mod === "img" ? "image" : it.mod === "aud" ? "audio" : "text", await samplePayload(it));
+        out.textContent = ` 미리 계산된 벡터와의 코사인 유사도 ${dot(normalize(v), normalize(it.raw)).toFixed(4)} (1에 가까울수록 같음)`;
+      } catch (e) { out.textContent = " 실패: " + e.message; }
+      btn.disabled = false;
+    };
+    box.append(el("div", { class: "check-live" }, btn, out));
+  }
+  box.append(el("p", { class: "muted" }, "※ 이 문장은 생성형 AI(LLM)가 쓴 것이 아닙니다. 미리 준비한 설명 문장 중 공통 공간에서 가장 가까운 것을 골라 틀에 끼운 결과입니다."));
+}
+const modeName = () => ({ center: "간극 보정", raw: "원본 코사인", anchor: "텍스트 앵커 경유" }[simMode]);
+async function samplePayload(it) {
+  const c = conceptByKey[it.concept];
+  if (it.mod === "img") return (await fetch(c.image.src)).blob();
+  if (it.mod === "aud") return decodeAudio16k(await (await fetch(c.audio.src)).blob());
+  return TEXT_PREFIX + c.text;
+}
+
+// ─────────────────────────────────────────────
+// 8. 유사도 행렬 (개념 × 개념, 모달리티 쌍 선택)
+// ─────────────────────────────────────────────
+function renderMatrix() {
+  const T = $("#matrix"); T.innerHTML = "";
+  const [ma, mb] = pair.split("-");
+  const cs = visibleConcepts();
+  const byKey = Object.fromEntries(items.filter((x) => !x.user).map((x) => [x.key, x]));
+  const A = cs.map((c) => byKey[`${ma}:${c.key}`]), B = cs.map((c) => byKey[`${mb}:${c.key}`]);
+  const M = A.map((a) => B.map((b) => sim(a, b)));
+  const flat = M.flat(); const lo = Math.min(...flat), hi = Math.max(...flat);
+  const dense = cs.length > 15;
+  T.className = "matrix" + (dense ? " dense" : "");
+  const head = el("tr", {}, el("th", { class: "small muted" }, `${MOD[ma].icon}↓ ${MOD[mb].icon}→`));
+  for (const c of cs) head.append(el("th", { class: "colh m-" + mb }, c.ko));
+  T.append(head);
+  A.forEach((a, i) => {
+    const tr = el("tr", {}, el("th", { class: "rowh m-" + ma }, cs[i].ko));
+    B.forEach((b, j) => {
+      const v = M[i][j], t = (v - lo) / (hi - lo || 1);
+      const td = el("td", {
+        title: `${MOD[ma].name} ${cs[i].ko} ↔ ${MOD[mb].name} ${cs[j].ko}: ${v.toFixed(3)}`,
+        style: `background: rgba(var(--heat), ${(0.05 + 0.92 * t).toFixed(3)}); color: ${t > 0.55 ? "#fff" : "inherit"}`,
+      }, dense ? "" : fmt(v));
+      if (i === j) td.classList.add("pair");
+      td.addEventListener("click", () => select(a.id));
+      tr.append(td);
+    });
+    T.append(tr);
+  });
+  // 점수: 행→열, 열→행 1순위 적중
+  let hitR = 0, hitC = 0;
+  M.forEach((row, i) => { if (row.indexOf(Math.max(...row)) === i) hitR++; });
+  cs.forEach((_, j) => { const col = M.map((r) => r[j]); if (col.indexOf(Math.max(...col)) === j) hitC++; });
+  const diag = M.map((r, i) => r[i]), off = [];
+  M.forEach((r, i) => r.forEach((v, j) => { if (i !== j) off.push(v); }));
+  const n = cs.length;
+  const sl = $("#scoreLine"); sl.innerHTML = "";
+  sl.append(`${MOD[ma].name}→${MOD[mb].name} 1순위 적중 `, el("b", {}, `${hitR}/${n}`),
+    ` · ${MOD[mb].name}→${MOD[ma].name} `, el("b", {}, `${hitC}/${n}`),
+    ` (무작위로 고르면 약 ${Math.round(100 / n)}%) · 같은 개념 평균 `, el("b", {}, fmt(avg(diag))),
+    " vs 다른 개념 평균 ", el("b", { style: "color:var(--muted)" }, fmt(avg(off))), ` · 보기: ${modeName()}`);
+}
+
+// ─────────────────────────────────────────────
+// 9. 단일 모달 패널 (사진끼리만 비교, 프리셋 사용)
+// ─────────────────────────────────────────────
+function buildSingle() {
+  const box = $("#singlePick"); box.innerHTML = "";
+  for (const c of visibleConcepts()) {
+    const im = el("img", { src: c.image.src, alt: c.ko, title: c.ko + (c.proxy ? ` (${c.proxy})` : ""), loading: "lazy" });
+    im.addEventListener("click", () => runSingle(c, im));
+    box.append(im);
+  }
+}
+function runSingle(c, im) {
+  document.querySelectorAll("#singlePick img").forEach((x) => x.classList.toggle("sel", x === im));
+  const me = items.find((x) => x.key === "img:" + c.key);
+  drawStrip("#singleVec", me.raw);
+  const ranks = items.filter((x) => x.mod === "img" && !x.user && x.id !== me.id)
+    .map((x) => ({ x, s: dot(me.c, x.c) })).sort((a, b) => b.s - a.s).slice(0, 4);
+  const box = $("#singleRank"); box.innerHTML = "";
+  const mx = Math.max(ranks[0].s, 0.01);
+  for (const r of ranks) box.append(el("div", { class: "r" }, el("img", { src: r.x.thumb, alt: "" }),
+    el("div", { class: "minibar" }, el("i", { style: `width:${Math.max(0, (100 * r.s) / mx)}%` })), fmt(r.s)));
+  $("#singleResult").innerHTML = "";
+  $("#singleResult").append(
+    el("div", {}, "이 사진과 가장 닮은 다른 사진은 ", el("b", {}, conceptByKey[ranks[0].x.concept].ko + " 사진"), "입니다."),
+    el("div", { class: "muted" }, "하지만 ‘이게 무슨 소리와 어울리지?’, ‘어떤 글과 같은 뜻이지?’에는 답할 수 없어요. 사진 말고 다른 형태의 정보는 받아들이지 못하기 때문입니다."));
+}
+
+// ─────────────────────────────────────────────
+// 10. 벡터 띠
+// ─────────────────────────────────────────────
+function drawStrip(sel, vec) {
+  const c = $(sel), g = c.getContext("2d");
+  const n = 128, w = c.width / n;
+  let mx = 0; for (let i = 0; i < n; i++) mx = Math.max(mx, Math.abs(vec[i]));
+  g.clearRect(0, 0, c.width, c.height);
+  for (let i = 0; i < n; i++) {
+    const t = vec[i] / (mx || 1);
+    g.fillStyle = t >= 0 ? `rgba(31,95,191,${Math.abs(t)})` : `rgba(224,122,18,${Math.abs(t)})`;
+    g.fillRect(i * w, 0, Math.ceil(w), c.height);
+  }
+  c.title = "768차원 벡터 중 앞 128개 값 (파랑=양수, 주황=음수)";
+}
+
+// ─────────────────────────────────────────────
+// 11. 모델(워커) — 직접 입력용
 // ─────────────────────────────────────────────
 const qs = new URLSearchParams(location.search);
 const workerQS = new URLSearchParams();
-for (const k of ["tjs", "host"]) if (qs.get(k)) workerQS.set(k, qs.get(k));
-for (const k of ["ort"]) if (qs.get(k)) workerQS.set(k, qs.get(k));
+for (const k of ["tjs", "host", "ort"]) if (qs.get(k)) workerQS.set(k, qs.get(k));
+let forceWasm = qs.get("device") === "wasm";
+let ready = false, audioReady = false, reqId = 0;
+const pending = new Map();
+const progressFiles = new Map();
 let worker = makeWorker();
 function makeWorker() {
   const w = new Worker("js/worker.js?" + workerQS.toString(), { type: "module" });
   w.onmessage = onWorkerMessage;
   return w;
 }
-let forceWasm = qs.get("device") === "wasm";
 
-let ready = false;
-let audioReady = false;
-let reqId = 0;
-const pending = new Map();
-let means = null;
-
-const progressFiles = new Map();
 function onWorkerMessage(ev) {
   const m = ev.data;
   if (m.type === "progress") {
@@ -67,546 +539,127 @@ function onWorkerMessage(ev) {
   } else if (m.type === "loaded") onLoaded(m);
   else if (m.type === "embedded") {
     const p = pending.get(m.id); pending.delete(m.id); updateQueue();
-    p?.resolve({ vec: m.vec, ms: m.ms });
+    p?.resolve(m.vec);
   } else if (m.type === "error") {
-    if (m.id != null && pending.has(m.id)) {
-      const p = pending.get(m.id); pending.delete(m.id); updateQueue(); p.reject(new Error(m.msg));
-    } else setStatus("오류: " + m.msg, "err");
+    if (m.id != null && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); updateQueue(); p.reject(new Error(m.msg)); }
+    else { setStatus("오류: " + m.msg, "err"); $("#btnLoad").disabled = false; }
   } else if (m.type === "log") console.log(m.msg);
   else if (m.type === "fallback") {
-    // WebGPU 실패 → 워커를 새로 만들고 WASM(CPU)으로 다시 불러오기 (파일은 브라우저 캐시에서 재사용)
     console.warn("WebGPU 실패, WASM으로 전환:", m.msg);
     worker.terminate(); worker = makeWorker(); forceWasm = true;
     setStatus("이 기기의 GPU에서 실행할 수 없어 CPU(WASM) 모드로 다시 준비합니다…");
     startLoad();
   }
 }
-
 function embedRaw(kind, payload) {
   const id = ++reqId;
   return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject });
-    updateQueue();
+    pending.set(id, { resolve, reject }); updateQueue();
     worker.postMessage({ type: "embed", id, kind, payload });
   });
 }
-function updateQueue() {
-  $("#queueInfo").textContent = pending.size ? `⏳ 계산 대기 ${pending.size}개…` : "";
-}
-function setStatus(msg, cls = "") {
-  const s = $("#statusLine"); s.textContent = msg; s.className = "status small " + cls;
-}
+function updateQueue() { $("#queueInfo").textContent = pending.size ? `⏳ 계산 중 ${pending.size}개…` : ""; }
+function setStatus(msg, cls = "") { const s = $("#statusLine"); s.textContent = msg; s.className = "status small " + cls; }
 
-// ─────────────────────────────────────────────
-// 2. 모델 불러오기
-// ─────────────────────────────────────────────
-function updateSize() {
-  const mb = 175 + 109 + ($("#optAudio").checked ? 189 : 0);
-  $("#dlSize").textContent = `(약 ${mb}MB)`;
-}
+function updateSize() { $("#dlSize").textContent = `(약 ${175 + 109 + ($("#optAudio").checked ? 189 : 0)}MB)`; }
 $("#optAudio").addEventListener("change", updateSize);
-
 $("#btnLoad").addEventListener("click", () => startLoad());
-async function startLoad() {
-  if (!means) means = await (await fetch("data/means.json")).json();
+function startLoad() {
   const withAudio = $("#optAudio").checked || audioReady;
-  $("#btnLoad").disabled = true;
-  $("#progressWrap").hidden = false;
-  progressFiles.clear();
+  $("#btnLoad").disabled = true; $("#progressWrap").hidden = false; progressFiles.clear();
   setStatus("모델을 내려받고 이 기기에서 초기화하는 중입니다… (처음에는 몇 분 걸릴 수 있어요)");
-  worker.postMessage({
-    type: "load", withAudio,
-    devicePref: $("#optWasm").checked || forceWasm ? "wasm" : "auto",
-    imageBudget: 70, // 이미지 1장 = 최대 70토큰 (저사양 기기용 최소 예산)
-  });
+  worker.postMessage({ type: "load", withAudio, devicePref: $("#optWasm").checked || forceWasm ? "wasm" : "auto", imageBudget: preset?.imageBudget || 70 });
 }
-
-const anchorVecs = []; // 결과 생성용 설명 문장 벡터 (간극 보정 적용)
-async function onLoaded(m) {
+function onLoaded(m) {
   ready = true; audioReady = m.audio;
-  $("#progressFill").style.width = "100%";
-  $("#progressText").textContent = "완료";
+  $("#progressFill").style.width = "100%"; $("#progressText").textContent = "완료";
   const dev = m.device === "webgpu" ? "WebGPU(그래픽 가속)" : "WASM(CPU)";
-  setStatus(`✅ 준비 완료 · 실행 장치: ${dev} · 정밀도: 4비트(q4) · 소리 인코더: ${m.audio ? "켜짐" : "꺼짐"} · 설명 문장 준비 중…`, "ok");
-  if (!m.audio) {
-    $("#btnLoad").disabled = false;
-    $("#btnLoad").textContent = "소리 인코더 추가로 불러오기 (+189MB)";
-    $("#optAudio").checked = true;
-  } else {
-    $("#btnLoad").textContent = "모델 준비 완료";
-  }
-  setInputsEnabled(true);
-  if (!anchorVecs.length) {
-    for (const a of ANCHORS) {
-      const { vec } = await embedRaw("text", TEXT_PREFIX + `${a.label}: ${a.desc}`);
-      anchorVecs.push({ ...a, raw: vec, c: center(vec, "txt") });
-    }
-  }
   setStatus(`✅ 준비 완료 · 실행 장치: ${dev} · 정밀도: 4비트(q4) · 소리 인코더: ${m.audio ? "켜짐" : "꺼짐"}`, "ok");
-  renderAll();
+  if (!m.audio) { $("#btnLoad").disabled = false; $("#btnLoad").textContent = "소리 인코더 추가로 불러오기 (+189MB)"; $("#optAudio").checked = true; }
+  else $("#btnLoad").textContent = "모델 준비 완료";
+  $("#inputHint").firstChild.textContent = "내 입력은 회색 점으로 공간에 추가됩니다. ";
+  setInputsEnabled(); renderResult();
 }
-
-function setInputsEnabled(on) {
-  document.querySelectorAll(".needs-model").forEach((b) => {
-    const isAudio = b.classList.contains("needs-audio");
-    b.disabled = !on || (isAudio && !audioReady);
+function setInputsEnabled() {
+  $("#btnRec").disabled = !audioReady;
+  $("#formTxt button").disabled = !ready;
+  document.querySelectorAll(".needs-model-label").forEach((l) => {
+    const isAud = !!l.querySelector("#fileAud");
+    l.classList.toggle("disabled", !ready || (isAud && !audioReady));
   });
 }
-
-// 모달리티 간극 보정: 모달리티별 평균 벡터를 빼고 다시 정규화
-function center(vec, mod) {
-  const m = means[mod];
-  const out = new Float32Array(vec.length);
-  for (let i = 0; i < vec.length; i++) out[i] = vec[i] - m[i];
-  return normalize(out);
-}
-
-// ─────────────────────────────────────────────
-// 3. 입력 처리 (이미지 / 소리 / 텍스트)
-// ─────────────────────────────────────────────
-const items = []; // 공통 공간에 놓인 점들
-const cache = new Map(); // key → raw vector (같은 샘플을 다시 계산하지 않기)
-let userCount = { img: 0, aud: 0, txt: 0 };
-let selectedId = null;
+setInputsEnabled();
 
 async function decodeAudio16k(blob) {
   const ab = await blob.arrayBuffer();
   const AC = window.AudioContext || window.webkitAudioContext;
   let buf;
-  try {
-    const ctx = new AC({ sampleRate: 16000 });
-    buf = await ctx.decodeAudioData(ab.slice(0));
-    ctx.close();
-  } catch (_) {
-    const ctx = new AC();
-    const b0 = await ctx.decodeAudioData(ab.slice(0));
-    ctx.close();
+  try { const c = new AC({ sampleRate: 16000 }); buf = await c.decodeAudioData(ab.slice(0)); c.close(); }
+  catch (_) {
+    const c = new AC(); const b0 = await c.decodeAudioData(ab.slice(0)); c.close();
     const off = new OfflineAudioContext(1, Math.ceil(b0.duration * 16000), 16000);
     const src = off.createBufferSource(); src.buffer = b0; src.connect(off.destination); src.start();
     buf = await off.startRendering();
   }
-  // 모노로 합치고 최대 10초로 자르기 (저사양 기기 보호)
-  const n = Math.min(buf.length, 16000 * 10);
+  const n = Math.min(buf.length, 16000 * 10); // 최대 10초 (저사양 기기 보호)
   const out = new Float32Array(n);
-  for (let ch = 0; ch < buf.numberOfChannels; ch++) {
-    const d = buf.getChannelData(ch);
-    for (let i = 0; i < n; i++) out[i] += d[i] / buf.numberOfChannels;
-  }
+  for (let ch = 0; ch < buf.numberOfChannels; ch++) { const d = buf.getChannelData(ch); for (let i = 0; i < n; i++) out[i] += d[i] / buf.numberOfChannels; }
   return out;
 }
 
-async function embedItem({ key, mod, payloadFn }) {
-  if (cache.has(key)) return cache.get(key);
-  const payload = await payloadFn();
-  const kind = mod === "img" ? "image" : mod === "aud" ? "audio" : "text";
-  const { vec, ms } = await embedRaw(kind, payload);
-  cache.set(key, vec);
-  console.log(`[embed] ${key} ${ms.toFixed(0)}ms`);
-  return vec;
-}
-
-async function addItem(meta) {
+const userCount = { img: 0, aud: 0, txt: 0 };
+async function addUser(mod, label, payloadFn, extra = {}) {
   if (!ready) return;
-  if (items.some((it) => it.key === meta.key)) { select(items.find((it) => it.key === meta.key).id); return; }
-  meta.chip?.classList.add("busy");
   try {
-    const raw = await embedItem(meta);
-    const it = {
-      id: "i" + Math.random().toString(36).slice(2, 8), key: meta.key, mod: meta.mod,
-      concept: meta.concept || null, label: meta.label, thumb: meta.thumb || null,
-      audioUrl: meta.audioUrl || null, text: meta.text || null, raw, c: center(raw, meta.mod),
-    };
-    items.push(it);
-    meta.chip?.classList.remove("busy"); meta.chip?.classList.add("done");
-    drawStrip({ img: "#vecImg", aud: "#vecAud", txt: "#vecTxt" }[it.mod], raw);
-    selectedId = it.id;
-    renderAll();
-  } catch (e) {
-    meta.chip?.classList.remove("busy");
-    setStatus("계산 실패: " + e.message, "err");
-  }
+    const raw = await embedRaw(mod === "img" ? "image" : mod === "aud" ? "audio" : "text", await payloadFn());
+    const it = addPoint({ key: `user:${mod}:${Date.now()}`, mod, concept: null, group: "user", label, raw, user: true, ...extra });
+    drawStrip({ img: "#vecImg", aud: "#vecAud", txt: "#vecTxt" }[mod], raw);
+    modOn[mod] = true; document.querySelector(`.modtoggles input[data-mod=${mod}]`).checked = true;
+    selectedId = it.id; view.fit = true; renderAll();
+  } catch (e) { setStatus("계산 실패: " + e.message, "err"); }
 }
-
-const sampleMeta = (c, mod) => {
-  if (mod === "img") return { key: "img:" + c.key, mod, concept: c.key, label: c.label + " 사진", thumb: c.image.src, payloadFn: async () => (await fetch(c.image.src)).blob() };
-  if (mod === "aud") return { key: "aud:" + c.key, mod, concept: c.key, label: c.label + " 소리", audioUrl: c.audio.src, payloadFn: async () => decodeAudio16k(await (await fetch(c.audio.src)).blob()) };
-  return { key: "txt:" + c.key, mod, concept: c.key, label: `“${c.text}”`, text: c.text, payloadFn: async () => TEXT_PREFIX + c.text };
-};
-
-// 샘플 칩 만들기
-for (const c of CONCEPTS) {
-  const ci = el("button", { class: "chip needs-model", title: c.image.caption },
-    el("img", { src: c.image.src, alt: "" }), c.label);
-  ci.addEventListener("click", () => addItem({ ...sampleMeta(c, "img"), chip: ci }));
-  $("#chipsImg").append(ci);
-
-  const ca = el("button", { class: "chip needs-model needs-audio", title: c.audio.caption }, "🔉 " + c.label);
-  ca.addEventListener("click", () => addItem({ ...sampleMeta(c, "aud"), chip: ca }));
-  const play = el("button", { class: "chip", title: "들어 보기", "aria-label": c.label + " 소리 들어 보기" }, "▶");
-  play.addEventListener("click", () => new Audio(c.audio.src).play());
-  $("#chipsAud").append(el("span", { class: "chipgroup" }, ca, play));
-
-  const ct = el("button", { class: "chip needs-model", title: c.text }, c.text.length > 12 ? c.text.slice(0, 12) + "…" : c.text);
-  ct.addEventListener("click", () => addItem({ ...sampleMeta(c, "txt"), chip: ct }));
-  $("#chipsTxt").append(ct);
-  c._chips = { img: ci, aud: ca, txt: ct };
-}
-
-$("#btnAll").classList.add("needs-model");
-$("#btnAll").addEventListener("click", async () => {
-  $("#btnAll").disabled = true;
-  const tasks = [];
-  for (const mod of ["txt", "img", "aud"]) {
-    if (mod === "aud" && !audioReady) continue;
-    for (const c of CONCEPTS) tasks.push(addItem({ ...sampleMeta(c, mod), chip: c._chips[mod] }));
-  }
-  await Promise.all(tasks);
-  $("#btnAll").disabled = false;
-});
-$("#btnClear").addEventListener("click", () => {
-  items.length = 0; selectedId = null;
-  document.querySelectorAll(".chip.done").forEach((c) => c.classList.remove("done"));
-  renderAll();
-});
-
-// 사용자 입력
-$("#fileImg").classList.add("needs-model");
 $("#fileImg").addEventListener("change", (e) => {
   const f = e.target.files[0]; if (!f) return;
-  const n = ++userCount.img;
-  addItem({ key: "uimg:" + n + ":" + f.name, mod: "img", label: `내 사진 ${n}`, thumb: URL.createObjectURL(f), payloadFn: async () => f });
-  e.target.value = "";
+  addUser("img", `내 사진 ${++userCount.img}`, async () => f, { thumb: URL.createObjectURL(f) }); e.target.value = "";
 });
-$("#fileAud").classList.add("needs-model", "needs-audio");
 $("#fileAud").addEventListener("change", (e) => {
   const f = e.target.files[0]; if (!f) return;
-  const n = ++userCount.aud;
-  addItem({ key: "uaud:" + n + ":" + f.name, mod: "aud", label: `내 소리 ${n}`, audioUrl: URL.createObjectURL(f), payloadFn: () => decodeAudio16k(f) });
-  e.target.value = "";
+  addUser("aud", `내 소리 ${++userCount.aud}`, () => decodeAudio16k(f), { audioUrl: URL.createObjectURL(f) }); e.target.value = "";
 });
-$("#btnRec").classList.add("needs-model", "needs-audio");
 $("#btnRec").addEventListener("click", async () => {
   const btn = $("#btnRec");
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const rec = new MediaRecorder(stream);
-    const chunks = [];
+    const rec = new MediaRecorder(stream); const chunks = [];
     rec.ondataavailable = (e) => chunks.push(e.data);
     rec.onstop = () => {
-      stream.getTracks().forEach((t) => t.stop());
-      btn.textContent = "🎙️ 5초 녹음"; btn.disabled = false;
+      stream.getTracks().forEach((t) => t.stop()); btn.textContent = "🎙️ 5초 녹음"; btn.disabled = false;
       const blob = new Blob(chunks, { type: rec.mimeType });
-      const n = ++userCount.aud;
-      addItem({ key: "urec:" + n + ":" + Date.now(), mod: "aud", label: `내 녹음 ${n}`, audioUrl: URL.createObjectURL(blob), payloadFn: () => decodeAudio16k(blob) });
+      addUser("aud", `내 녹음 ${++userCount.aud}`, () => decodeAudio16k(blob), { audioUrl: URL.createObjectURL(blob) });
     };
     rec.start(); btn.disabled = true;
-    let left = 5;
-    btn.textContent = `🔴 녹음 중 ${left}`;
+    let left = 5; btn.textContent = `🔴 녹음 중 ${left}`;
     const t = setInterval(() => { left--; btn.textContent = `🔴 녹음 중 ${left}`; if (left <= 0) { clearInterval(t); rec.stop(); } }, 1000);
-  } catch (e) {
-    setStatus("마이크를 사용할 수 없습니다: " + e.message, "err");
-  }
+  } catch (e) { setStatus("마이크를 사용할 수 없습니다: " + e.message, "err"); }
 });
 $("#formTxt").addEventListener("submit", (e) => {
   e.preventDefault();
   const t = $("#inTxt").value.trim(); if (!t || !ready) return;
-  ++userCount.txt;
-  addItem({ key: "utxt:" + t, mod: "txt", label: `“${t}”`, text: t, payloadFn: async () => TEXT_PREFIX + t });
-  $("#inTxt").value = "";
+  addUser("txt", `“${t}”`, async () => TEXT_PREFIX + t, { text: t }); $("#inTxt").value = "";
 });
-$("#formTxt button").classList.add("needs-model");
-setInputsEnabled(false);
 
 // ─────────────────────────────────────────────
-// 4. 단일 모달 패널: 이미지끼리만 비교
+// 12. 전체 다시 그리기
 // ─────────────────────────────────────────────
-const singleImgs = CONCEPTS.map((c) => {
-  const im = el("img", { src: c.image.src, alt: c.image.caption, title: c.image.caption });
-  im.addEventListener("click", () => runSingle(c, im));
-  $("#singlePick").append(im);
-  return im;
-});
-async function runSingle(c, im) {
-  if (!ready) { $("#singleResult").textContent = "먼저 위에서 모델을 불러오세요."; return; }
-  singleImgs.forEach((x) => x.classList.toggle("sel", x === im));
-  $("#singleResult").textContent = "이미지 특징을 계산하는 중…";
-  const vecs = {};
-  for (const cc of CONCEPTS) vecs[cc.key] = await embedItem(sampleMeta(cc, "img"));
-  drawStrip("#singleVec", vecs[c.key]);
-  const ranks = CONCEPTS.filter((cc) => cc.key !== c.key)
-    .map((cc) => ({ cc, s: dot(center(vecs[c.key], "img"), center(vecs[cc.key], "img")) }))
-    .sort((a, b) => b.s - a.s);
-  const box = $("#singleRank"); box.innerHTML = "";
-  const max = Math.max(...ranks.map((r) => Math.abs(r.s)), 0.01);
-  for (const r of ranks) {
-    box.append(el("div", { class: "r" }, el("img", { src: r.cc.image.src, alt: "" }),
-      el("div", { class: "minibar" }, el("i", { style: `width:${Math.max(0, (100 * r.s) / max)}%` })), fmt(r.s)));
-  }
-  $("#singleResult").innerHTML = "";
-  $("#singleResult").append(
-    el("div", {}, "이 사진과 가장 닮은 다른 사진은 ", el("b", {}, r0(ranks).cc.label + " 사진"), "입니다."),
-    el("div", { class: "muted" }, "하지만 ‘이게 무슨 소리와 어울리지?’, ‘어떤 글과 같은 뜻이지?’에는 답할 수 없어요. 사진 말고 다른 형태의 정보는 받아들이지 못하기 때문입니다."),
-  );
-}
-const r0 = (a) => a[0];
-
-// ─────────────────────────────────────────────
-// 5. 유사도 계산 (세 가지 보기 방식)
-// ─────────────────────────────────────────────
-let simMode = "anchor";
-document.querySelectorAll("#simMode button").forEach((b) =>
-  b.addEventListener("click", () => {
-    simMode = b.dataset.mode;
-    document.querySelectorAll("#simMode button").forEach((x) => x.classList.toggle("on", x === b));
-    renderAll();
-  }));
-
-// 텍스트 앵커 경유: 설명 문장들과의 유사도 분포(소프트맥스)로 바꾼 뒤 비교
-function anchorProfile(it) {
-  const s = anchorVecs.map((a) => dot(it.c, a.c) / 0.05);
-  const mx = Math.max(...s);
-  const e = s.map((x) => Math.exp(x - mx));
-  const z = e.reduce((p, q) => p + q, 0);
-  return normalize(e.map((x) => x / z));
-}
-function vecFor(it) {
-  if (simMode === "raw") return it.raw;
-  if (simMode === "anchor" && anchorVecs.length) return (it._p ??= anchorProfile(it));
-  return it.c;
-}
-const sim = (a, b) => dot(vecFor(a), vecFor(b));
-
-// ─────────────────────────────────────────────
-// 6. 그리기: 공통 임베딩 공간(PCA 2D)
-// ─────────────────────────────────────────────
-function pca2(vectors) {
-  const n = vectors.length, d = vectors[0].length;
-  const mu = new Float64Array(d);
-  for (const v of vectors) for (let i = 0; i < d; i++) mu[i] += v[i] / n;
-  const X = vectors.map((v) => Float64Array.from(v, (x, i) => x - mu[i]));
-  const comps = [];
-  for (let k = 0; k < 2; k++) {
-    let w = new Float64Array(d).map((_, i) => Math.sin(i * 12.9898 + k * 78.233)); // 결정적 초기값
-    for (let it = 0; it < 60; it++) {
-      const nw = new Float64Array(d);
-      for (const x of X) {
-        let p = 0; for (let i = 0; i < d; i++) p += x[i] * w[i];
-        for (let i = 0; i < d; i++) nw[i] += p * x[i];
-      }
-      for (const c of comps) { let p = 0; for (let i = 0; i < d; i++) p += nw[i] * c[i]; for (let i = 0; i < d; i++) nw[i] -= p * c[i]; }
-      const nn = Math.hypot(...nw) || 1; w = nw.map((x) => x / nn);
-    }
-    // 부호 고정 (화면이 뒤집히지 않도록)
-    let s = 0; for (let i = 0; i < d; i++) s += w[i]; if (s < 0) w = w.map((x) => -x);
-    comps.push(w);
-  }
-  return X.map((x) => comps.map((c) => { let p = 0; for (let i = 0; i < d; i++) p += x[i] * c[i]; return p; }));
-}
-
-function colorOf(it) {
-  const k = it.concept || predictConcept(it)?.key;
-  return conceptByKey[k]?.color || "#8a94a8";
-}
-function predictConcept(it) {
-  if (!anchorVecs.length) return null;
-  const s = anchorVecs.map((a) => ({ a, s: dot(it.c, a.c) })).sort((x, y) => y.s - x.s);
-  return s[0].a;
-}
-
-function shapeFor(it, x, y, r) {
-  if (it.mod === "img") return svg("circle", { cx: x, cy: y, r });
-  if (it.mod === "aud") return svg("rect", { x: x - r * 0.9, y: y - r * 0.9, width: r * 1.8, height: r * 1.8, rx: 2 });
-  return svg("path", { d: `M${x},${y - r * 1.15} L${x + r * 1.1},${y + r * 0.85} L${x - r * 1.1},${y + r * 0.85} Z` });
-}
-
-function renderSpace() {
-  const S = $("#space"); S.innerHTML = "";
-  $("#spaceEmpty").hidden = items.length > 0;
-  if (items.length < 2) {
-    if (items.length === 1) {
-      const it = items[0];
-      const g = shapeFor(it, 300, 210, 9); g.setAttribute("fill", colorOf(it)); g.classList.add("pt", "sel"); S.append(g);
-      const t = svg("text", { x: 314, y: 214, class: "lbl" }); t.textContent = shortLabel(it); S.append(t);
-    }
-    return;
-  }
-  const P = pca2(items.map(vecFor));
-  const xs = P.map((p) => p[0]), ys = P.map((p) => p[1]);
-  const pad = 46, W = 600, H = 420;
-  const [x0, x1] = [Math.min(...xs), Math.max(...xs)], [y0, y1] = [Math.min(...ys), Math.max(...ys)];
-  const sx = (x) => pad + ((x - x0) / (x1 - x0 || 1)) * (W - 2 * pad);
-  const sy = (y) => H - pad - ((y - y0) / (y1 - y0 || 1)) * (H - 2 * pad);
-  const pos = new Map(items.map((it, i) => [it.id, [sx(P[i][0]), sy(P[i][1])]]));
-
-  // 축 안내
-  const ax = svg("text", { x: W - 8, y: H - 8, "text-anchor": "end", class: "lbl", fill: "var(--muted)" });
-  ax.textContent = "의미 차원 1 →"; S.append(ax);
-  const ay = svg("text", { x: 8, y: 16, class: "lbl" }); ay.textContent = "↑ 의미 차원 2"; S.append(ay);
-
-  // 선택된 점에서 각 모달리티의 가장 가까운 점으로 선 긋기
-  const sel = items.find((it) => it.id === selectedId);
-  if (sel) {
-    for (const mod of ["img", "aud", "txt"]) {
-      const cands = items.filter((o) => o.mod === mod && o.id !== sel.id);
-      if (!cands.length) continue;
-      const best = cands.map((o) => ({ o, s: sim(sel, o) })).sort((a, b) => b.s - a.s)[0];
-      const [ax1, ay1] = pos.get(sel.id), [bx, by] = pos.get(best.o.id);
-      S.append(svg("line", { x1: ax1, y1: ay1, x2: bx, y2: by, class: "link", stroke: MOD[mod].color }));
-      const tl = svg("text", { x: (ax1 + bx) / 2, y: (ay1 + by) / 2 - 4, class: "linklbl", fill: MOD[mod].color, "text-anchor": "middle" });
-      tl.textContent = fmt(best.s); S.append(tl);
-    }
-  }
-  for (const it of items) {
-    const [x, y] = pos.get(it.id);
-    const g = shapeFor(it, x, y, it.id === selectedId ? 10 : 8);
-    g.setAttribute("fill", colorOf(it));
-    g.classList.add("pt"); if (it.id === selectedId) g.classList.add("sel");
-    if (!it.concept) { g.setAttribute("stroke-dasharray", "3 2"); g.setAttribute("stroke", "var(--ink)"); g.setAttribute("stroke-width", "1.5"); }
-    const title = svg("title"); title.textContent = `${MOD[it.mod].name}: ${it.label}`; g.append(title);
-    g.addEventListener("click", () => select(it.id));
-    S.append(g);
-    const right = x > W - 140; // 오른쪽 끝 점은 라벨을 왼쪽에 붙여 잘림 방지
-    const t = svg("text", { x: right ? x - 12 : x + 12, y: y + 4, class: "lbl", "text-anchor": right ? "end" : "start" });
-    t.textContent = shortLabel(it); S.append(t);
-  }
-}
-const shortLabel = (it) => {
-  const icon = { img: "🖼", aud: "🔊", txt: "📝" }[it.mod];
-  if (it.mod === "txt") return icon + " " + (it.text.length > 9 ? it.text.slice(0, 9) + "…" : it.text);
-  return icon + " " + it.label.replace(/ (사진|소리)$/, "");
-};
-
-function select(id) { selectedId = id; renderAll(); }
-
-// ─────────────────────────────────────────────
-// 7. 결과 생성 (No-LLM: 검색 + 템플릿)
-// ─────────────────────────────────────────────
-function renderResult() {
-  const box = $("#resultBox"); box.innerHTML = "";
-  const it = items.find((x) => x.id === selectedId);
-  if (!it) { box.textContent = "공간 속 점을 하나 눌러 보세요."; return; }
-  if (!anchorVecs.length) { box.textContent = "설명 문장을 준비하는 중…"; return; }
-
-  const ranked = anchorVecs.map((a) => ({ a, s: dot(it.c, a.c) })).sort((x, y) => y.s - x.s);
-  const top = ranked[0], second = ranked[1];
-  const margin = top.s - second.s;
-  const sure = margin > 0.04 ? "" : " (다른 후보와 점수 차이가 작아 확신이 낮아요)";
-
-  const head = el("div", { class: "nn" });
-  if (it.thumb) head.append(el("img", { src: it.thumb, alt: "" }));
-  head.append(el("div", {}, el("b", {}, `${MOD[it.mod].icon} 선택한 입력: `), it.label));
-  if (it.audioUrl) { const b = el("button", { class: "chip" }, "▶ 듣기"); b.onclick = () => new Audio(it.audioUrl).play(); head.append(b); }
-  box.append(head);
-
-  // 각 모달리티에서 가장 가까운 정보 찾기
-  const near = {};
-  for (const mod of ["img", "aud", "txt"]) {
-    if (mod === it.mod) continue;
-    const c = items.filter((o) => o.mod === mod);
-    if (c.length) near[mod] = c.map((o) => ({ o, s: sim(it, o) })).sort((a, b) => b.s - a.s)[0];
-  }
-  const parts = [];
-  if (near.img) parts.push(`사진 중에서는 「${near.img.o.label}」`);
-  if (near.aud) parts.push(`소리 중에서는 「${near.aud.o.label}」`);
-  if (near.txt) parts.push(`글 중에서는 ${near.txt.o.label}`);
-
-  const gen = el("div", { class: "gen" },
-    `이 ${MOD[it.mod].name}${MOD[it.mod].josa} 공통 임베딩 공간에서 「${top.a.label}」에 가장 가깝습니다${sure}. ${top.a.desc}`,
-    parts.length ? ` 함께 놓인 정보 가운데 ${parts.join(", ")}과(와) 가장 가깝습니다.` : "");
-  box.append(gen);
-
-  const grid = el("div", { class: "result-grid" });
-  const anch = el("div", { class: "anch" }, el("div", { class: "muted" }, "설명 문장과의 유사도 (간극 보정)"));
-  const mx = Math.max(...ranked.slice(0, 5).map((r) => r.s), 0.01);
-  for (const r of ranked.slice(0, 5)) {
-    anch.append(el("div", { class: "r" }, r.a.label,
-      el("div", { class: "minibar" }, el("i", { style: `width:${Math.max(0, (100 * r.s) / mx)}%` })), fmt(r.s)));
-  }
-  grid.append(anch);
-  const nnBox = el("div", {}, el("div", { class: "muted" }, `다른 모달리티에서 가장 가까운 것 (${modeName()})`));
-  for (const [mod, r] of Object.entries(near)) {
-    const row = el("div", { class: "nn" });
-    if (r.o.thumb) row.append(el("img", { src: r.o.thumb, alt: "" }));
-    row.append(el("span", {}, `${MOD[mod].icon} ${r.o.label} · `, el("b", {}, fmt(r.s))));
-    nnBox.append(row);
-  }
-  if (!Object.keys(near).length) nnBox.append(el("div", { class: "muted" }, "다른 모달리티의 입력을 더 넣어 보세요."));
-  grid.append(nnBox);
-  box.append(grid);
-  box.append(el("p", { class: "muted" }, "※ 이 문장은 생성형 AI(LLM)가 쓴 것이 아닙니다. 미리 준비한 설명 문장 중 공통 공간에서 가장 가까운 것을 골라 틀에 끼운 결과입니다."));
-}
-const modeName = () => ({ center: "간극 보정", raw: "원본 코사인", anchor: "텍스트 앵커 경유" }[simMode]);
-
-// ─────────────────────────────────────────────
-// 8. 유사도 행렬 + 점수
-// ─────────────────────────────────────────────
-const order = { img: 0, aud: 1, txt: 2 };
-const cIdx = Object.fromEntries(CONCEPTS.map((c, i) => [c.key, i]));
-function renderMatrix() {
-  const T = $("#matrix"); T.innerHTML = "";
-  if (items.length < 2) { $("#scoreLine").textContent = "공간에 입력을 2개 이상 넣으면 행렬이 나타납니다."; return; }
-  const L = [...items].sort((a, b) => order[a.mod] - order[b.mod] || (cIdx[a.concept] ?? 99) - (cIdx[b.concept] ?? 99));
-  const M = L.map((a) => L.map((b) => sim(a, b)));
-  const off = []; L.forEach((a, i) => L.forEach((b, j) => { if (i !== j) off.push(M[i][j]); }));
-  const lo = Math.min(...off), hi = Math.max(...off);
-  const head = el("tr", {}, el("th"));
-  for (const b of L) head.append(el("th", { class: "colh m-" + b.mod }, shortLabel(b)));
-  T.append(head);
-  L.forEach((a, i) => {
-    const tr = el("tr", {}, el("th", { class: "rowh m-" + a.mod }, shortLabel(a)));
-    L.forEach((b, j) => {
-      if (i === j) { tr.append(el("td", { class: "self" })); return; }
-      const v = M[i][j], t = (v - lo) / (hi - lo || 1);
-      const td = el("td", { title: `${a.label} ↔ ${b.label}: ${v.toFixed(3)}`, style: `background: rgba(var(--heat), ${(0.06 + 0.9 * t).toFixed(3)}); color: ${t > 0.55 ? "#fff" : "inherit"}` }, fmt(v));
-      if (a.concept && a.concept === b.concept && a.mod !== b.mod) td.classList.add("pair");
-      td.addEventListener("click", () => select(a.id));
-      tr.append(td);
-    });
-    T.append(tr);
-  });
-
-  // 점수: 같은 개념·다른 모달리티 vs 다른 개념·다른 모달리티, 교차 모달 1순위 적중률
-  let same = [], diff = [], hit = 0, tot = 0;
-  for (const a of L) {
-    if (!a.concept) continue;
-    for (const b of L) if (b !== a && b.concept && b.mod !== a.mod) (b.concept === a.concept ? same : diff).push(sim(a, b));
-    for (const mod of ["img", "aud", "txt"]) {
-      if (mod === a.mod) continue;
-      const c = L.filter((o) => o.mod === mod && o.concept);
-      if (!c.some((o) => o.concept === a.concept)) continue;
-      const best = c.map((o) => ({ o, s: sim(a, o) })).sort((x, y) => y.s - x.s)[0];
-      tot++; if (best.o.concept === a.concept) hit++;
-    }
-  }
-  const avg = (x) => x.reduce((p, q) => p + q, 0) / (x.length || 1);
-  const sl = $("#scoreLine"); sl.innerHTML = "";
-  if (same.length && diff.length) {
-    sl.append("같은 개념·다른 모달리티 평균 ", el("b", {}, fmt(avg(same))), " vs 다른 개념 평균 ", el("b", { style: "color:var(--muted)" }, fmt(avg(diff))),
-      ` · 다른 모달리티에서 짝을 1순위로 찾은 비율 `, el("b", {}, `${hit}/${tot} (${Math.round((100 * hit) / tot)}%)`), ` · 보기: ${modeName()}`);
-  } else sl.textContent = "같은 개념을 서로 다른 모달리티로 넣으면 점수를 계산합니다.";
-}
-
-// ─────────────────────────────────────────────
-// 9. 벡터 띠 그림 (768개 숫자 중 앞부분을 색으로)
-// ─────────────────────────────────────────────
-function drawStrip(sel, vec) {
-  const cv = $(sel); const ctx = cv.getContext("2d");
-  const n = 128, w = cv.width / n;
-  let mx = 0; for (let i = 0; i < n; i++) mx = Math.max(mx, Math.abs(vec[i]));
-  for (let i = 0; i < n; i++) {
-    const t = vec[i] / (mx || 1);
-    ctx.fillStyle = t >= 0 ? `rgba(31,95,191,${Math.abs(t)})` : `rgba(224,122,18,${Math.abs(t)})`;
-    ctx.clearRect(i * w, 0, w, cv.height); ctx.fillRect(i * w, 0, Math.ceil(w), cv.height);
-  }
-  cv.title = "768차원 벡터 중 앞 128개 값 (파랑=양수, 주황=음수)";
-}
-
-// 개념 색 범례
-$("#conceptLegend").append(...CONCEPTS.map((c) => el("span", {}, el("i", { style: `background:${c.color}` }), c.label)),
-  el("span", { class: "muted" }, "· 점선 테두리 = 직접 넣은 입력(가장 가까운 개념 색)"));
-
 function renderAll() {
   items.forEach((it) => delete it._p);
-  renderSpace(); renderMatrix(); renderResult();
+  if (view.fit) { layout(); view.fit = false; }
+  const vis = visibleItems();
+  $("#cntImg").textContent = `(${vis.filter((x) => x.mod === "img").length}개 표시)`;
+  $("#cntAud").textContent = `(${vis.filter((x) => x.mod === "aud").length}개 표시)`;
+  $("#cntTxt").textContent = `(${vis.filter((x) => x.mod === "txt").length}개 표시)`;
+  requestDraw(); renderResult(); renderMatrix();
 }
-renderAll();
+
+resizeCanvas();
+init().catch((e) => setStatus("프리셋을 불러오지 못했습니다: " + e.message, "err"));

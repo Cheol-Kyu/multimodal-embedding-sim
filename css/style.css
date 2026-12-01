@@ -175,3 +175,28 @@ code { font-size: .9em; background: var(--blue-soft); padding: 1px 4px; border-r
 .compare thead th { background: var(--blue-soft); }
 .compare td:first-child { font-weight: 700; text-align: left; }
 .foot { margin: 10px 0 0; }
+
+/* ── v2: 프리셋 · 3D 공간 · 50개 샘플 ── */
+.presets { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: 8px 0 4px; }
+.modtoggles { display: flex; gap: 10px; flex-wrap: wrap; }
+.modtoggles label { display: inline-flex; gap: 4px; align-items: center; }
+.seg button:disabled { opacity: .5; }
+.needs-model-label.disabled { opacity: .5; pointer-events: none; }
+#space3d { width: 100%; display: block; background: var(--card); border-radius: 10px; border: 1px solid var(--line); touch-action: none; cursor: grab; }
+#space3d:active { cursor: grabbing; }
+.space-tools { position: absolute; right: 8px; top: 8px; display: flex; gap: 4px; }
+.space-tools .btn { padding: 4px 8px; background: var(--card); }
+.tooltip { position: absolute; pointer-events: none; background: var(--ink); color: var(--card); padding: 4px 8px; border-radius: 6px; max-width: 240px; z-index: 2; }
+.tooltip img { display: block; width: 120px; border-radius: 4px; margin-top: 4px; }
+.thumbs { max-height: 180px; overflow-y: auto; }
+.thumbs img { width: 46px; height: 46px; }
+.matrix-ctrl { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
+@media (max-width: 700px) { .matrix-ctrl { align-items: flex-start; } }
+.matrix.dense td { width: 11px; height: 11px; border-radius: 2px; font-size: 0; }
+.matrix.dense th { font-size: 9px; }
+.matrix.dense th.colh { height: 70px; }
+.matrix.dense td.pair { outline-width: 1.5px; }
+.score { margin: 8px 0; }
+.proxy { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 99px; background: var(--bg); border: 1px solid var(--line); }
+.credit { font-size: 11px; color: var(--muted); }
+.check-live { margin-top: 6px; }
